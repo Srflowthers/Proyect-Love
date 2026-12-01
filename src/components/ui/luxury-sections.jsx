@@ -90,18 +90,23 @@ export default function LuxurySections({
     return url;
   };
 
-  const embedUrl = getEmbedUrl(userData?.spotifyUrl || CONFIG.spotifyUrl);
-
-  // Detectar si el usuario tiene audios propios subidos (MP3/WAV)
-  const hasCustomAudio = (userData?.customAudios && userData.customAudios.length > 0) || !!userData?.customAudioUrl;
-
-  // Lista de canciones activas
+  // Lista de canciones activas de la carpeta Nuestro Universo (scroll infinito)
   const activePlaylist = React.useMemo(() => {
     if (playlist && playlist.length > 0) return playlist;
-    if (userData?.customAudios && userData.customAudios.length > 0) return userData.customAudios;
-    if (userData?.customAudioUrl) return [{ url: userData.customAudioUrl, name: 'Nuestra Canción' }];
+    const rawAudios = Array.isArray(userData?.customAudios) ? userData.customAudios : [];
+    const universeAudios = rawAudios.filter(a => !a.folderId || a.folderId === 'universe');
+    if (universeAudios.length > 0) return universeAudios;
+    if (rawAudios.length === 0 && userData?.customAudioUrl) {
+      return [{ url: userData.customAudioUrl, name: 'Nuestra Canción' }];
+    }
     return [];
   }, [playlist, userData?.customAudios, userData?.customAudioUrl]);
+
+  // Detectar si la carpeta Nuestro Universo tiene audios propios subidos (MP3/WAV)
+  const hasCustomAudio = activePlaylist.some(a => !a.isSpotify && !(a.url && a.url.includes('spotify')));
+
+  const firstSpotifyUniverseTrack = activePlaylist.find(a => a.isSpotify || (a.url && a.url.includes('spotify')));
+  const effectiveEmbedUrl = getEmbedUrl(firstSpotifyUniverseTrack?.url || userData?.spotifyUrl || CONFIG.spotifyUrl);
 
   const currentTrack = activePlaylist[currentAudioIndex] || activePlaylist[0];
   const currentTrackName = currentTrack?.name || 'Nuestra Canción Especial';
@@ -269,7 +274,7 @@ export default function LuxurySections({
     <div className="w-full flex flex-col items-center justify-center space-y-32 pb-32">
 
       {/* SECCIÓN: MÚSICA (NUESTRA CANCIÓN) */}
-      {(hasCustomAudio || embedUrl) && (
+      {(hasCustomAudio || effectiveEmbedUrl) && (
         <section className="w-full max-w-4xl px-4 flex flex-col items-center">
           <div className="flex flex-col items-center mb-8 text-center">
             <h3 className="text-3xl md:text-5xl font-serif italic text-transparent bg-clip-text bg-gradient-to-r from-pink-200 via-purple-200 to-indigo-300 drop-shadow-md">
@@ -471,7 +476,7 @@ export default function LuxurySections({
             /* SPOTIFY IFRAME FALLBACK (Solo si no hay audio MP3 propio subido) */
             <div className="w-full premium-glass p-2 rounded-3xl border border-white/10 shadow-[0_0_40px_rgba(236,72,153,0.15)]">
               <iframe
-                src={embedUrl}
+                src={effectiveEmbedUrl}
                 width="100%"
                 height="152"
                 frameBorder="0"

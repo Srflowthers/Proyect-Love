@@ -226,15 +226,26 @@ const GalleryView = ({ user, onOpenSettings, onOpenAdmin, onDockVisibilityChange
   const [currentAudioIndex, setCurrentAudioIndex] = useState(0);
 
   const playlist = React.useMemo(() => {
-    let audios = userData?.customAudios?.length > 0
-      ? [...userData.customAudios]
-      : (userData?.customAudioUrl ? [{ url: userData.customAudioUrl, name: 'Canción' }] : []);
+    const rawCustomAudios = Array.isArray(userData?.customAudios) ? userData.customAudios : [];
+    const universeAudios = rawCustomAudios.filter(a => !a.folderId || a.folderId === 'universe');
+
+    let audios = universeAudios.length > 0
+      ? [...universeAudios]
+      : (rawCustomAudios.length === 0 && userData?.customAudioUrl
+          ? [{ url: userData.customAudioUrl, name: 'Canción', folderId: 'universe' }]
+          : []);
 
     if (userData?.spotifyUrl && !audios.some(a => a.isSpotify || (a.url && a.url.includes('spotify')))) {
-      audios.push({ url: userData.spotifyUrl, name: 'Spotify Legacy', isSpotify: true });
+      audios.push({ url: userData.spotifyUrl, name: 'Spotify Legacy', isSpotify: true, folderId: 'universe' });
     }
     return audios;
   }, [userData?.customAudios, userData?.customAudioUrl, userData?.spotifyUrl]);
+
+  useEffect(() => {
+    if (currentAudioIndex >= playlist.length && playlist.length > 0) {
+      setCurrentAudioIndex(0);
+    }
+  }, [playlist.length, currentAudioIndex]);
 
   useEffect(() => {
     // Solo inicializar el SDK de Spotify si hay al menos una pista de Spotify en la playlist
@@ -494,7 +505,7 @@ const GalleryView = ({ user, onOpenSettings, onOpenAdmin, onDockVisibilityChange
       </div>
 
       {/* Reproductor de Audio Flotante (Burbuja Compacta a la Derecha al Medio) */}
-      {(userData?.customAudios?.length > 0 || userData?.customAudioUrl) && (
+      {playlist.length > 0 && (
         <div className="fixed right-4 sm:right-6 top-1/2 -translate-y-1/2 z-[100] transition-all duration-700 opacity-100 scale-100 pointer-events-auto">
           <button
             type="button"
@@ -521,7 +532,7 @@ const GalleryView = ({ user, onOpenSettings, onOpenAdmin, onDockVisibilityChange
                 } catch (err) { }
               }
             }}
-            title={isAudioPlaying ? `Pausar: ${userData?.customAudios?.[currentAudioIndex]?.name || 'Música'}` : `Reproducir: ${userData?.customAudios?.[currentAudioIndex]?.name || 'Música'}`}
+            title={isAudioPlaying ? `Pausar: ${playlist?.[currentAudioIndex]?.name || 'Música'}` : `Reproducir: ${playlist?.[currentAudioIndex]?.name || 'Música'}`}
             className={`group relative w-12 h-12 rounded-full flex items-center justify-center transition-all duration-300 backdrop-blur-md cursor-pointer border ${isAudioPlaying
               ? 'bg-gradient-to-tr from-purple-700/85 via-pink-600/85 to-rose-500/85 border-pink-400/60 shadow-[0_0_25px_rgba(236,72,153,0.6)] hover:scale-110'
               : 'bg-black/75 border-purple-500/40 text-white/60 hover:text-white hover:border-pink-500/60 hover:bg-black/90 shadow-[0_0_15px_rgba(0,0,0,0.5)] hover:scale-105'
@@ -557,7 +568,7 @@ const GalleryView = ({ user, onOpenSettings, onOpenAdmin, onDockVisibilityChange
               <span className="text-pink-300 font-bold block text-[10px] uppercase tracking-wider">
                 {isAudioPlaying ? 'Sonando' : 'Reproducir'}
               </span>
-              {userData?.customAudios?.[currentAudioIndex]?.name || 'Música de Fondo'}
+              {playlist?.[currentAudioIndex]?.name || 'Música de Fondo'}
             </span>
           </button>
         </div>

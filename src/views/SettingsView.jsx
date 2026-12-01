@@ -40,6 +40,7 @@ const SettingsView = ({ user, onSaveComplete, initialTab = 'profile', globalUser
     universeParticleSpeed: 1,
     customAudioUrl: '',
     customAudios: [],
+    musicFolders: [],
     musicAutoplay: true,
     arcadeName: ''
   });
@@ -344,7 +345,8 @@ const SettingsView = ({ user, onSaveComplete, initialTab = 'profile', globalUser
           universePalette: data.universePalette || 'Cósmico',
           universeVariant: data.universeVariant || 'tunnel',
           customAudioUrl: data.customAudioUrl || '',
-          customAudios: data.customAudios || (data.customAudioUrl ? [{ url: data.customAudioUrl, name: 'Canción Principal' }] : []),
+          customAudios: data.customAudios || (data.customAudioUrl ? [{ url: data.customAudioUrl, name: 'Canción Principal', folderId: 'universe' }] : []),
+          musicFolders: Array.isArray(data.musicFolders) ? data.musicFolders : [],
           musicAutoplay: data.musicAutoplay !== undefined ? data.musicAutoplay : true,
           arcadeName: data.arcadeName || ''
         });
@@ -398,7 +400,8 @@ const SettingsView = ({ user, onSaveComplete, initialTab = 'profile', globalUser
             universePalette: data.universePalette || 'Cósmico',
             universeVariant: data.universeVariant || 'tunnel',
             customAudioUrl: data.customAudioUrl || '',
-            customAudios: data.customAudios || (data.customAudioUrl ? [{ url: data.customAudioUrl, name: 'Canción Principal' }] : []),
+            customAudios: data.customAudios || (data.customAudioUrl ? [{ url: data.customAudioUrl, name: 'Canción Principal', folderId: 'universe' }] : []),
+            musicFolders: Array.isArray(data.musicFolders) ? data.musicFolders : [],
             musicAutoplay: data.musicAutoplay !== undefined ? data.musicAutoplay : true,
             arcadeName: data.arcadeName || ''
           });
@@ -509,6 +512,7 @@ const SettingsView = ({ user, onSaveComplete, initialTab = 'profile', globalUser
           universeParticleSpeed: formData.universeParticleSpeed,
           customAudioUrl: formData.customAudioUrl,
           customAudios: formData.customAudios,
+          musicFolders: formData.musicFolders || [],
           musicAutoplay: formData.musicAutoplay !== undefined ? formData.musicAutoplay : true
         })
       });
@@ -524,31 +528,80 @@ const SettingsView = ({ user, onSaveComplete, initialTab = 'profile', globalUser
 
   const uploadQueueRef = useRef([]);
   const uploadingRef = useRef(false);
+  const audioUploadingRef = useRef(false);
 
-  const autoSavePlaylist = async (newAudios, newFallbackUrl) => {
+  const autoSavePlaylist = async (newAudios, newFallbackUrl, newFolders) => {
     try {
       const token = await user.getIdToken();
       const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:8787').replace(/\/+$/, '');
-      const payload = { customAudios: newAudios };
+      const payload = {};
+      if (newAudios !== undefined) {
+        payload.customAudios = newAudios;
+      }
       if (newFallbackUrl !== undefined) {
         payload.customAudioUrl = newFallbackUrl;
       }
-      await fetch(`${apiUrl}/api/users/me`, {
+      if (newFolders !== undefined) {
+        payload.musicFolders = newFolders;
+      }
+      if (Object.keys(payload).length === 0) return true;
+
+      const res = await fetch(`${apiUrl}/api/users/me`, {
         method: 'PATCH',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
+      if (!res.ok) {
+        console.error("Auto-save playlist HTTP error:", res.status);
+        return false;
+      }
       if (setGlobalUserData) {
         setGlobalUserData(prev => ({ ...(prev || {}), ...payload }));
       }
+      return true;
     } catch (e) {
       console.error("Auto-save playlist error:", e);
+      return false;
     }
   };
 
-  const handleAudioUpload = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
+  const resolveAudioFormatAndMime = (file) => {
+    const extRaw = (file.name && file.name.includes('.')) ? file.name.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+    const mimeRaw = (file.type || '').toLowerCase();
+
+    let format = extRaw;
+    if (!['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'webm'].includes(format)) {
+      if (mimeRaw.includes('mpeg') || mimeRaw.includes('mp3')) format = 'mp3';
+      else if (mimeRaw.includes('wav')) format = 'wav';
+      else if (mimeRaw.includes('ogg')) format = 'ogg';
+      else if (mimeRaw.includes('mp4') || mimeRaw.includes('m4a')) format = 'm4a';
+      else if (mimeRaw.includes('aac')) format = 'aac';
+      else if (mimeRaw.includes('flac')) format = 'flac';
+      else format = 'mp3';
+    }
+
+    const mimeMap = {
+      mp3: 'audio/mpeg',
+      wav: 'audio/wav',
+      ogg: 'audio/ogg',
+      m4a: 'audio/mp4',
+      aac: 'audio/aac',
+      flac: 'audio/flac',
+      webm: 'audio/webm'
+    };
+    const contentType = mimeRaw || mimeMap[format] || 'audio/mpeg';
+    return { format, contentType };
+  };
+
+  const handleAudioUpload = async (e, targetFolderId = 'universe') => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    // Evitar subidas simultáneas superpuestas por doble selección
+    if (audioUploadingRef.current) {
+      if (e.target) e.target.value = '';
+      return;
+    }
 
     if (isExpired) {
       if (e.target) e.target.value = '';
@@ -557,77 +610,142 @@ const SettingsView = ({ user, onSaveComplete, initialTab = 'profile', globalUser
     }
     
     if (planData?.id === 'free' || planData?.id === 'gratis') {
+      if (e.target) e.target.value = '';
       alert("¡El plan Gratis solo permite enlaces de Spotify! Mejora tu plan para subir tu propia música en formato MP3.");
       return;
     }
 
+    if (files.length > 50) {
+      if (e.target) e.target.value = '';
+      alert("Puedes subir un máximo de 50 archivos de audio por lote.");
+      return;
+    }
+
     // Validación de cuota total de almacenamiento (Imágenes + Música)
-    if (totalBytes + file.size > (planData?.maxBytes || 0)) {
+    const batchBytes = files.reduce((sum, f) => sum + (f.size || 0), 0);
+    if (totalBytes + batchBytes > (planData?.maxBytes || 0)) {
+      if (e.target) e.target.value = '';
       const maxMB = ((planData?.maxBytes || 0) / (1024 * 1024)).toFixed(0);
       alert(`¡Límite de almacenamiento excedido! Tu plan actual (${planData?.name || 'actual'}) permite un máximo de ${maxMB} MB totales. Borra archivos antiguos para hacer espacio o mejora tu plan.`);
       return;
     }
 
+    audioUploadingRef.current = true;
     setUploading(true);
-    setMessage('Subiendo y procesando tu canción...');
+    setMessage(files.length > 1 ? `Subiendo ${files.length} archivos de audio...` : 'Subiendo y procesando tu canción...');
+
+    const uploadedItems = [];
+    let uploadedBytes = 0;
+    let failedCount = 0;
 
     try {
       const token = await user.getIdToken();
       const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:8787').replace(/\/+$/, '');
 
-      // 1. Pedir firma para R2
+      const preparedFiles = files.map(file => ({
+        file,
+        ...resolveAudioFormatAndMime(file)
+      }));
+
+      // 1. Pedir firmas para R2 en lote (con formato y Content-Type exactos)
       const sigRes = await fetch(`${apiUrl}/api/r2-presigned-url-batch`, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          files: [{
+          files: preparedFiles.map(({ file, format, contentType }) => ({
             name: file.name,
-            format: file.type.split('/')[1] || 'mp3',
-            type: file.type
-          }]
+            format,
+            type: contentType
+          }))
         })
       });
 
       if (!sigRes.ok) throw new Error('Error al solicitar permisos de subida');
       const { signatures } = await sigRes.json();
-      const sig = signatures[0];
 
       // 2. Subir directamente a Cloudflare R2
-      const r2Res = await fetch(sig.uploadUrl, {
-        method: 'PUT',
-        body: file,
-        headers: { 'Content-Type': file.type }
-      });
+      for (let i = 0; i < preparedFiles.length; i++) {
+        const { file, contentType } = preparedFiles[i];
+        const sig = signatures[i];
+        if (!sig) {
+          failedCount++;
+          continue;
+        }
 
-      if (!r2Res.ok) throw new Error(`Error de red al subir la canción`);
+        try {
+          const r2Res = await fetch(sig.uploadUrl, {
+            method: 'PUT',
+            body: file,
+            headers: { 'Content-Type': contentType }
+          });
 
-      // 3. Agregar a la playlist con sus bytes
-      const newAudioItem = { 
-        url: sig.downloadUrl, 
-        name: file.name, 
-        public_id: sig.fileKey,
-        bytes: file.size 
-      };
-      const newAudios = [...(formData.customAudios || []), newAudioItem];
-      
-      setFormData(prev => ({ 
-        ...prev, 
-        customAudioUrl: sig.downloadUrl, // Mantenemos compatibilidad hacia atrás
+          if (!r2Res.ok) {
+            failedCount++;
+            continue;
+          }
+
+          const cleanTitle = file.name.replace(/\.(mp3|wav|m4a|ogg|aac|flac|webm)$/i, '');
+          uploadedItems.push({
+            id: `aud_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`,
+            url: sig.downloadUrl,
+            name: cleanTitle || file.name,
+            public_id: sig.fileKey,
+            bytes: file.size,
+            folderId: targetFolderId || 'universe',
+            createdAt: Date.now()
+          });
+          uploadedBytes += file.size;
+        } catch (fileErr) {
+          console.error(`Error subiendo ${file.name}:`, fileErr);
+          failedCount++;
+        }
+      }
+
+      if (uploadedItems.length === 0) throw new Error('No se pudo subir ningún audio');
+
+      // 3. Leer SIEMPRE el último estado real de formDataRef para evitar condiciones de carrera
+      const latestAudios = Array.isArray(formDataRef.current?.customAudios) ? formDataRef.current.customAudios : [];
+      const latestFolders = Array.isArray(formDataRef.current?.musicFolders) ? formDataRef.current.musicFolders : [];
+      const existingKeys = new Set(latestAudios.map(a => a.public_id).filter(Boolean));
+      const dedupedNew = uploadedItems.filter(item => !existingKeys.has(item.public_id));
+      const newAudios = [...latestAudios, ...dedupedNew];
+
+      const nextFallbackUrl = (targetFolderId === 'universe' && dedupedNew[0]?.url)
+        ? dedupedNew[0].url
+        : formDataRef.current?.customAudioUrl;
+
+      setFormData(prev => ({
+        ...prev,
+        customAudioUrl: nextFallbackUrl,
         customAudios: newAudios
       }));
 
       // 4. Acumular inmediatamente a totalBytes
-      setTotalBytes(prev => prev + file.size);
+      setTotalBytes(prev => prev + uploadedBytes);
 
-      // Guardar playlist inmediatamente en backend
-      await autoSavePlaylist(newAudios, sig.downloadUrl);
+      // 5. Guardar atómicamente audios y carpetas en backend (garantiza que la carpeta exista en Firestore)
+      const savedOk = await autoSavePlaylist(
+        newAudios,
+        targetFolderId === 'universe' ? nextFallbackUrl : undefined,
+        latestFolders
+      );
 
-      setSaveStatus('saved');
+      if (!savedOk) {
+        setSaveStatus('error');
+        setMessage('Se subió el audio pero falló al guardar la lista. Intenta nuevamente.');
+      } else if (failedCount > 0) {
+        setSaveStatus('saved');
+        setMessage(`Se subieron ${uploadedItems.length} audio(s); ${failedCount} fallaron.`);
+      } else {
+        setSaveStatus('saved');
+      }
       setTimeout(() => setSaveStatus(''), 2500);
     } catch (error) {
       console.error(error);
-      setMessage('Error al subir la canción.');
+      setMessage('Error al subir el audio.');
     } finally {
+      if (e.target) e.target.value = '';
+      audioUploadingRef.current = false;
       setUploading(false);
       setTimeout(() => setMessage(''), 3000);
     }
@@ -1307,6 +1425,8 @@ const createWebPThumbnail = async (file) => {
               setFormData={setFormData}
               planData={planData}
               handleAudioUpload={handleAudioUpload}
+              uploading={uploading}
+              autoSavePlaylist={autoSavePlaylist}
               draggedAudioIdx={draggedAudioIdx}
               setDraggedAudioIdx={setDraggedAudioIdx}
               playingAudioIdx={playingAudioIdx}
@@ -1316,6 +1436,7 @@ const createWebPThumbnail = async (file) => {
               totalBytes={totalBytes}
               setTotalBytes={setTotalBytes}
               isExpired={isExpired}
+              isCollaborator={!!globalUserData?.isCollaborator}
               onExpiredAction={(action) => setExpiredActionModal({ isOpen: true, actionName: action })}
             />
           )}

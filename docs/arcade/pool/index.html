@@ -25,7 +25,7 @@
   </script>
 
   <!-- Estilos desacoplados -->
-  <link rel="stylesheet" href="pool.css?v=6">
+  <link rel="stylesheet" href="pool.css?v=7">
   <style>
     html, body, #stage, #stage canvas {
       background-color: transparent !important;
@@ -143,6 +143,18 @@
       </div>
 
       <div class="mode-grid">
+        <button id="btnMode1v1Couple" class="mode-btn couple-duel-mode">
+          <div class="m-icon-box m-icon-love">
+            <svg class="mode-svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
+            </svg>
+          </div>
+          <div class="m-info">
+            <strong>1v1 Con mi Pareja (Sala Privada en Vivo)</strong>
+            <small>Juega contra tu pareja vinculada · Le aparecerá aviso en vivo afuera para unirse con 1 clic</small>
+          </div>
+        </button>
+
         <button id="btnMode1v1Cpu" class="mode-btn cpu-mode">
           <div class="m-icon-box m-icon-cpu">
             <svg class="mode-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -334,10 +346,10 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 
   <!-- Módulo desacoplado de rescate de LP y monedas -->
-  <script src="reward-config.js?v=6"></script>
+  <script src="reward-config.js?v=7"></script>
 
   <!-- Módulo desacoplado Online y Modos de Juego (1v1, 2v2, CPU, WebSockets) -->
-  <script src="pool-online.js?v=6"></script>
+  <script src="pool-online.js?v=8"></script>
 
   <!-- Lógica desacoplada de Pool 3D 2v2 -->
   <script src="pool.js?v=6"></script>

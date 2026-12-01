@@ -889,3 +889,195 @@ html, body {
   body, h1 { animation: none; }
 }
 
+/* --------------------------------------------------------------------------
+   MODOS SOLO, COOPERATIVO EN PAREJA Y 1v1 DUELO EN VIVO
+   -------------------------------------------------------------------------- */
+.card-players {
+  flex-direction: column;
+  gap: 4px;
+}
+
+.card-msg {
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sdk-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(236, 72, 153, 0.18);
+  border: 1px solid rgba(244, 114, 182, 0.45);
+  color: #fce7f3;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.sdk-live-pill[hidden] {
+  display: none !important;
+}
+
+.sdk-live-pill.online {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.5);
+  color: #d1fae5;
+}
+
+.sdk-live-pill.versus {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #e0f2fe;
+}
+
+.sdk-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f472b6;
+  box-shadow: 0 0 6px #f472b6;
+  animation: sdkPulse 1.5s ease-in-out infinite;
+}
+
+.sdk-live-pill.online .sdk-live-dot {
+  background: #34d399;
+  box-shadow: 0 0 6px #34d399;
+}
+
+.sdk-live-pill.versus .sdk-live-dot {
+  background: #38bdf8;
+  box-shadow: 0 0 6px #38bdf8;
+}
+
+@keyframes sdkPulse {
+  0%, 100% { opacity: 0.5; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.2); }
+}
+
+/* Casilla enfocada por la pareja en modo cooperativo */
+.c.partner-sel {
+  position: relative;
+  outline: 2.5px solid #38bdf8;
+  outline-offset: -2.5px;
+  background: rgba(56, 189, 248, 0.22);
+  box-shadow: inset 0 0 12px rgba(56, 189, 248, 0.4);
+}
+
+.c.partner-sel::after {
+  content: attr(data-partner-name);
+  position: absolute;
+  top: 1px;
+  right: 2px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(14, 165, 233, 0.92);
+  color: #ffffff;
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1.1;
+  pointer-events: none;
+  max-width: 90%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Barras de progreso 1v1 Duelo */
+.vs-bars {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  width: 100%;
+}
+
+.vs-bars[hidden] {
+  display: none !important;
+}
+
+.vs-bar-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.vs-bar-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  transition: width 220ms ease;
+}
+
+.vs-bar-fill.a {
+  background: linear-gradient(90deg, #ff6b9d, #f472b6);
+}
+
+.vs-bar-fill.b {
+  background: linear-gradient(90deg, #38bdf8, #a78bfa);
+}
+
+/* Overlay de espera para 1v1 Duelo */
+.vs-wait-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(12, 6, 22, 0.78);
+  backdrop-filter: blur(8px);
+  border-radius: 14px;
+}
+
+.vs-wait-overlay[hidden] {
+  display: none !important;
+}
+
+.vs-wait-card {
+  max-width: 310px;
+  padding: 20px 18px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(32, 16, 52, 0.96), rgba(14, 8, 24, 0.96));
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.65), 0 0 28px rgba(56, 189, 248, 0.22);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.vs-wait-card h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  color: #e0f2fe;
+}
+
+.vs-wait-card p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+
+.vs-wait-spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid rgba(56, 189, 248, 0.25);
+  border-top-color: #38bdf8;
+  border-right-color: #f472b6;
+  animation: sdkSpin 0.9s linear infinite;
+}
+
+@keyframes sdkSpin {
+  to { transform: rotate(360deg); }
+}
+
+

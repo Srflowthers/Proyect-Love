@@ -33,6 +33,9 @@ window.POOL_REWARD_CONFIG = {
  * @returns {{ earnedCoins: number, lpAward: number }}
  */
 window.enviarRecompensaPool = function (data) {
+  if (data && data.noReward) {
+    return { earnedCoins: 0, lpAward: 0 };
+  }
   const cfg = window.POOL_REWARD_CONFIG;
   const win = Boolean(data.win);
   const abandon = Boolean(data.abandon);

@@ -616,5 +616,29 @@
   transform: translate3d(0, 0, 0) scale(1.14) rotate(-6deg);
 }
 
+/* Alineación exacta del HUD flotante (LP y Monedas) con la barra superior del Rompecabezas */
+.arcade-puzzle-hud-pills {
+  top: 5px !important;
+  right: 12px !important;
+  height: 28px !important;
+}
+
+.arcade-puzzle-hud-pills > div {
+  height: 28px !important;
+}
+
+@media screen and (min-width: 1025px) and (min-height: 561px) {
+  .arcade-puzzle-hud-pills {
+    top: 16px !important;
+    right: 20px !important;
+    height: 32px !important;
+  }
+
+  .arcade-puzzle-hud-pills > div {
+    height: 32px !important;
+  }
+}
+
+
 
 

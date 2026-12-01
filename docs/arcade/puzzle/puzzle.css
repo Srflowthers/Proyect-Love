@@ -74,10 +74,7 @@ html, body {
 }
 
 canvas {
-  image-rendering: -webkit-optimize-contrast;
-  image-rendering: crisp-edges;
-  transform: translateZ(0);
-  backface-visibility: hidden;
+  image-rendering: auto;
 }
 
 /* --------------------------------------------------------------------------
@@ -517,12 +514,21 @@ canvas {
 .lp-piece {
   position: absolute;
   z-index: 5;
-  filter: drop-shadow(0 3px 4px rgba(74, 34, 48, 0.38));
   cursor: grab;
+  cursor: -webkit-grab;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-  transition: filter 0.2s ease, transform 0.2s ease;
+  transition: transform 0.18s ease;
+}
+
+.lp-piece:active,
+body.lp-dragging,
+body.lp-dragging *,
+.lp-stage.lp-dragging,
+.lp-stage.lp-dragging * {
+  cursor: grabbing !important;
+  cursor: -webkit-grabbing !important;
 }
 
 .lp-piece:hover {
@@ -802,12 +808,12 @@ canvas {
   }
   .lp-hud-bar {
     width: auto;
-    max-width: min(1060px, calc(100vw - 230px));
+    max-width: min(1180px, calc(100vw - 230px));
     min-height: 44px;
     margin: 0 auto 10px;
     padding: 6px 18px;
     justify-content: center;
-    gap: 16px;
+    gap: 14px;
     background: rgba(51, 25, 36, 0.65);
     border: 1px solid var(--line);
     border-radius: 999px;
@@ -844,7 +850,7 @@ canvas {
 @media screen and (max-width: 1024px), screen and (max-height: 560px) {
   .lp-hud-bar {
     min-height: 30px;
-    padding: 0 176px 0 2px;
+    padding: 0 198px 0 4px;
     margin: 0 auto 4px;
     gap: 6px;
     justify-content: space-between;
@@ -957,7 +963,186 @@ canvas {
 }
 
 /* --------------------------------------------------------------------------
-   10. ACCESIBILIDAD (PREFERS-REDUCED-MOTION)
+   10. MODO COOPERATIVO EN PAREJA (PRESENCIA Y ARRASTRE REMOTO)
+   -------------------------------------------------------------------------- */
+.lp-coop-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(236, 72, 153, 0.16);
+  border: 1px solid rgba(244, 114, 182, 0.45);
+  color: #fce7f3;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  box-shadow: 0 0 14px rgba(236, 72, 153, 0.22);
+}
+
+.lp-coop-pill[hidden] {
+  display: none !important;
+}
+
+.lp-coop-pill.online {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.5);
+  color: #d1fae5;
+  box-shadow: 0 0 16px rgba(16, 185, 129, 0.28);
+}
+
+.lp-coop-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f472b6;
+  box-shadow: 0 0 8px #f472b6;
+  animation: lpCoopPulse 1.6s ease-in-out infinite;
+}
+
+.lp-coop-pill.online .lp-coop-dot {
+  background: #34d399;
+  box-shadow: 0 0 8px #34d399;
+}
+
+@keyframes lpCoopPulse {
+  0%, 100% { opacity: 0.5; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.2); }
+}
+
+.lp-piece.partner-drag {
+  z-index: 900;
+  pointer-events: none;
+  transform: scale(1.08);
+  filter: drop-shadow(0 0 14px rgba(56, 189, 248, 0.85)) drop-shadow(0 8px 12px rgba(0, 0, 0, 0.45));
+  transition: left 65ms linear, top 65ms linear, transform 160ms ease;
+}
+
+.lp-partner-tag {
+  position: absolute;
+  z-index: 1150;
+  pointer-events: none;
+  transform: translate(-50%, -44%);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  transition: left 55ms linear, top 55ms linear, opacity 180ms ease;
+}
+
+.lp-partner-tag[hidden] {
+  display: none !important;
+}
+
+.lp-hold-aura {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  width: 64px;
+  height: 64px;
+  transform: translate(-50%, -50%) scale(0.4);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 114, 182, 0.55) 0%, rgba(251, 191, 36, 0.25) 55%, transparent 75%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease, transform 240ms ease;
+}
+
+.lp-partner-tag.holding .lp-hold-aura {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1.15);
+  animation: lpHoldGlow 1.3s ease-in-out infinite;
+}
+
+@keyframes lpHoldGlow {
+  0%, 100% { transform: translate(-50%, -50%) scale(1.05); opacity: 0.75; }
+  50% { transform: translate(-50%, -50%) scale(1.3); opacity: 1; }
+}
+
+.lp-partner-hand {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.7)) drop-shadow(0 4px 8px rgba(0, 0, 0, 0.5));
+}
+
+.lp-partner-tag .lp-hand-grab,
+.lp-partner-tag .lp-hand-hold {
+  display: none;
+}
+
+.lp-partner-tag.grabbing .lp-hand-open,
+.lp-partner-tag.holding .lp-hand-open,
+.lp-partner-tag.holding .lp-hand-grab {
+  display: none;
+}
+
+.lp-partner-tag.grabbing .lp-hand-grab {
+  display: inline-flex;
+  filter: drop-shadow(0 0 8px rgba(236, 72, 153, 0.85)) drop-shadow(0 4px 8px rgba(0, 0, 0, 0.55));
+  animation: lpHandGrab 0.9s ease-in-out infinite;
+}
+
+.lp-partner-tag.holding .lp-hand-hold {
+  display: inline-flex;
+  filter: drop-shadow(0 0 12px rgba(244, 114, 182, 0.95)) drop-shadow(0 0 20px rgba(251, 191, 36, 0.65));
+  animation: lpHoldBeat 1.1s ease-in-out infinite;
+}
+
+@keyframes lpHandGrab {
+  0%, 100% { transform: scale(1) rotate(-4deg); }
+  50% { transform: scale(0.92) rotate(3deg); }
+}
+
+@keyframes lpHoldBeat {
+  0%, 100% { transform: scale(1); }
+  45% { transform: scale(1.12); }
+  70% { transform: scale(1.03); }
+}
+
+.lp-partner-name {
+  position: relative;
+  z-index: 2;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.94), rgba(236, 72, 153, 0.94));
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  transition: background 220ms ease, transform 220ms ease;
+}
+
+.lp-partner-tag.holding .lp-partner-name {
+  background: linear-gradient(135deg, rgba(236, 72, 153, 0.96), rgba(245, 158, 11, 0.94));
+  border-color: rgba(255, 241, 242, 0.92);
+  box-shadow: 0 0 16px rgba(244, 114, 182, 0.75), 0 4px 14px rgba(0, 0, 0, 0.45);
+  transform: scale(1.04);
+}
+
+.lp-coop-score {
+  margin: 4px 0 12px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(236, 72, 153, 0.16);
+  border: 1px solid rgba(244, 114, 182, 0.4);
+  color: #fbcfe8;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.lp-coop-score[hidden] {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+   11. ACCESIBILIDAD (PREFERS-REDUCED-MOTION)
    -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
   * {

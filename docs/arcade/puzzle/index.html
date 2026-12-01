@@ -31,7 +31,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Nunito:wght@400;600&display=swap" rel="stylesheet">
 
   <!-- Hoja de estilos desacoplada -->
-  <link rel="stylesheet" href="puzzle.css?v=7">
+  <link rel="stylesheet" href="puzzle.css?v=13">
 </head>
 <body>
 
@@ -109,6 +109,10 @@
     <header class="lp-hud-bar">
       <div class="lp-hud-left">
         <button class="lp-btn lp-small" id="lpChange" type="button">← Cambiar fotografía</button>
+        <span class="lp-coop-pill" id="lpCoopBadge" hidden>
+          <i class="lp-coop-dot" id="lpCoopDot"></i>
+          <span id="lpCoopTxt">Conectando sala...</span>
+        </span>
       </div>
 
       <!-- Barra de progreso y cronómetro -->
@@ -139,12 +143,38 @@
     <div class="lp-stage" id="lpStage">
       <div class="lp-board" id="lpBoard"></div>
       <div class="lp-tray" id="lpTray"></div>
+      <div class="lp-partner-tag" id="lpPartnerTag" hidden>
+        <span class="lp-hold-aura" aria-hidden="true"></span>
+        <span class="lp-partner-hand lp-hand-open" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+            <path d="M12.2 15.2V7.8C12.2 6.8 13 6 14 6C15 6 15.8 6.8 15.8 7.8V13.4M15.8 13.4V6.6C15.8 5.6 16.6 4.8 17.6 4.8C18.6 4.8 19.4 5.6 19.4 6.6V13.4M19.4 13.4V7.6C19.4 6.6 20.2 5.8 21.2 5.8C22.2 5.8 23 6.6 23 7.6V14.4M23 14.4V10.6C23 9.7 23.7 9 24.6 9C25.5 9 26.2 9.7 26.2 10.6V18.2C26.2 23.2 22.3 27 17.4 27H16C12.5 27 9.5 24.8 8.3 21.5L6.2 15.7C5.8 14.7 6.3 13.6 7.3 13.2C8.3 12.8 9.4 13.3 9.9 14.2L11.8 17.6L12.2 15.2Z" fill="#ffffff" stroke="#1e1b4b" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="17.6" cy="20.6" r="2.2" fill="#f472b6" opacity="0.85"/>
+          </svg>
+        </span>
+        <span class="lp-partner-hand lp-hand-grab" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+            <path d="M11 14.5V10.5C11 9.4 11.9 8.5 13 8.5C14.1 8.5 15 9.4 15 10.5V13.5M15 13.5V9.8C15 8.7 15.9 7.8 17 7.8C18.1 7.8 19 8.7 19 9.8V13.5M19 13.5V10.8C19 9.7 19.9 8.8 21 8.8C22.1 8.8 23 9.7 23 10.8V14.5M23 14.5V13C23 12 23.8 11.2 24.8 11.2C25.8 11.2 26.6 12 26.6 13V18.6C26.6 23.3 22.8 27 18.1 27H16.2C12.8 27 9.8 25 8.5 21.8L6.4 16.8C5.9 15.7 6.4 14.4 7.5 13.9C8.5 13.5 9.7 13.9 10.3 14.9L11 16.2V14.5Z" fill="#ffffff" stroke="#1e1b4b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M13 15.5V18.5M17 15.5V18.5M21 15.8V18.5" stroke="#ec4899" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="lp-partner-hand lp-hand-hold" aria-hidden="true">
+          <svg viewBox="0 0 44 40" width="42" height="38" fill="none">
+            <path d="M22 12.2C20.2 8.9 15.5 8.8 15.2 12.8C15 15.8 19.2 18.5 22 20.6C24.8 18.5 29 15.8 28.8 12.8C28.5 8.8 23.8 8.9 22 12.2Z" fill="#ff5ca8" stroke="#fff0f7" stroke-width="1.4"/>
+            <path d="M5 23.5L13.2 19.8C15.1 19 17.3 19.5 18.7 21L21.5 24C22.4 25 22.3 26.5 21.3 27.3C20.3 28.1 18.9 28 18.1 27.1L16 24.9" fill="#ffe4ec" stroke="#1e1b4b" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M39 23.5L30.8 19.8C28.9 19 26.7 19.5 25.3 21L22.5 24C21.6 25 21.7 26.5 22.7 27.3C23.7 28.1 25.1 28 25.9 27.1L28 24.9" fill="#e0f2fe" stroke="#1e1b4b" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M11 28.2L17.4 33.4C19.8 35.3 24.2 35.3 26.6 33.4L33 28.2" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M16.8 29.8L19.4 32.1M20.2 30.2L22.6 32.2M23.8 29.9L26 31.8" stroke="#ec4899" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="lp-partner-name" id="lpPartnerName">Pareja</span>
+      </div>
     </div>
 
     <!-- Pantalla de victoria al completar -->
     <div class="lp-done" id="lpDone" hidden>
       <h2>Nuestro recuerdo está completo ❤️</h2>
       <p class="lp-sub" id="lpDoneTime"></p>
+      <p class="lp-coop-score" id="lpDoneCoop" hidden></p>
       <button class="lp-btn lp-primary" id="lpAgain" type="button">Volver a jugar</button>
     </div>
   </section>
@@ -159,7 +189,7 @@
 <!-- Módulo desacoplado de rescate de LP y monedas -->
 <script src="reward-config.js?v=3"></script>
 <!-- Lógica desacoplada del rompecabezas -->
-<script src="puzzle.js?v=7"></script>
+<script src="puzzle.js?v=14"></script>
 
 </body>
 </html>

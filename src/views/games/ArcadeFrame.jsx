@@ -187,7 +187,7 @@ export default function ArcadeFrame({
           const partnerName = userData?.user2Name?.trim() || 'Tu Pareja';
           const myIndividualName = isLinked ? partnerName : titularName;
           const partnerIndividualName = isLinked ? titularName : partnerName;
-          const coupleRoomKey = userData?.coupleId || userData?.ownerUid || user?.uid || 'couple_default';
+          const coupleRoomKey = userData?.coupleId || userData?.effectiveOwnerUid || userData?.ownerUid || user?.uid || 'couple_default';
           const effectiveDuoName = userData?.arcadeName?.trim() || `${titularName} & ${partnerName}`;
 
           const duoParams = `&duoName=${encodeURIComponent(effectiveDuoName)}&name=${encodeURIComponent(myIndividualName)}&partnerName=${encodeURIComponent(partnerIndividualName)}&isPartner=${isLinked ? '1' : '0'}&coupleId=${encodeURIComponent(coupleRoomKey)}`;

@@ -25,12 +25,12 @@
     })();
   </script>
 
-  <link rel="stylesheet" href="sudoku.css">
+  <link rel="stylesheet" href="sudoku.css?v=2">
 </head>
 <body>
 
 <div class="app-layout">
-  <!-- Marcador de Jugadores y Estado de Turno Superior -->
+  <!-- Marcador de Jugadores, Presencia en Vivo y Estado -->
   <header class="top-bar">
     <div class="card card-players">
       <div class="players">
@@ -43,10 +43,19 @@
           <div class="s" id="sb">0</div>
         </div>
       </div>
+      <!-- Barras de progreso 1v1 (visibles solo en modo Duelo 1v1) -->
+      <div class="vs-bars" id="vsBars" hidden>
+        <div class="vs-bar-track"><i class="vs-bar-fill a" id="vsFillA"></i></div>
+        <div class="vs-bar-track"><i class="vs-bar-fill b" id="vsFillB"></i></div>
+      </div>
     </div>
 
-    <!-- Mensaje dinámico de turno y eventos -->
+    <!-- Mensaje dinámico de estado + píldora de sala en vivo -->
     <div class="card card-msg">
+      <span class="sdk-live-pill" id="sdkLivePill" hidden>
+        <i class="sdk-live-dot"></i>
+        <span id="sdkLiveTxt">Conectando...</span>
+      </span>
       <div class="msg" id="msg"></div>
     </div>
   </header>
@@ -55,6 +64,14 @@
   <main class="center-stage">
     <div class="board-wrapper">
       <div class="board" id="board"></div>
+      <!-- Overlay de espera para 1v1 Duelo hasta que entre la pareja -->
+      <div class="vs-wait-overlay" id="vsWaitOverlay" hidden>
+        <div class="vs-wait-card">
+          <div class="vs-wait-spinner"></div>
+          <h3 id="vsWaitTitle">Sala 1v1 Lista ⚔️</h3>
+          <p id="vsWaitDesc">Esperando a tu pareja... Ya le aparece el aviso En Vivo en el Catálogo de Juegos para unirse con 1 clic.</p>
+        </div>
+      </div>
     </div>
 
     <div class="pad-wrapper">
@@ -102,9 +119,9 @@
 </div>
 
 <!-- Módulo desacoplado de rescate de LP y monedas -->
-<script src="reward-config.js"></script>
+<script src="reward-config.js?v=2"></script>
 <!-- Lógica del juego -->
-<script src="sudoku.js"></script>
+<script src="sudoku.js?v=2"></script>
 
 </body>
 </html>

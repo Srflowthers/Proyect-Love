@@ -174,6 +174,11 @@ export default function GamesView({
   const [puzzleModalOpen, setPuzzleModalOpen] = useState(false);
   const [puzzleSelectedPhoto, setPuzzleSelectedPhoto] = useState(null); // Foto elegida para jugar
   const [puzzleTab, setPuzzleTab] = useState('random'); // 'random' | 'gallery'
+  const [puzzlePlayMode, setPuzzlePlayMode] = useState('solo'); // 'solo' | 'coop'
+  const [puzzleCoopRoomStatus, setPuzzleCoopRoomStatus] = useState(null); // { active, hostName, level, placedCount, total, playersCount }
+  const [poolCoopRoomStatus, setPoolCoopRoomStatus] = useState(null); // { active, roomId, mode, subMode, modeLabel, hostName, playersCount, players }
+  const [sudokuPlayMode, setSudokuPlayMode] = useState('solo'); // 'solo' | 'coop' | 'versus'
+  const [sudokuCoopRoomStatus, setSudokuCoopRoomStatus] = useState(null); // { active, roomId, mode, modeLabel, size, hostName, filledCount, totalToFill, players }
   const [tetrisModalOpen, setTetrisModalOpen] = useState(false);
   const [tetrisQueueState, setTetrisQueueState] = useState(null); // null | 'searching' | 'matched'
   const tetrisWsRef = useRef(null);
@@ -960,16 +965,20 @@ export default function GamesView({
   };
 
   // Construye URL segura hacia el proxy de imágenes del backend para URLs de R2 sin firma o expiradas
-  const resolveStoredPuzzleUrl = (rawUrl) => {
+  const resolveStoredPuzzleUrl = (rawUrl, preferOriginal = false) => {
     if (!rawUrl || typeof rawUrl !== 'string') return '';
     if (rawUrl.startsWith('data:') || rawUrl.startsWith('/')) return rawUrl;
     if (rawUrl.includes('/api/images/proxy?')) return rawUrl;
     const isR2 = rawUrl.includes('Produccion/users/') || (rawUrl.includes('users/') && rawUrl.includes('/gallery/')) || rawUrl.includes('r2.cloudflarestorage.com');
-    if (isR2 && !rawUrl.includes('X-Amz-Signature=')) {
-      const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:8787').replace(/\/+$/, '');
-      return `${apiUrl}/api/images/proxy?url=${encodeURIComponent(rawUrl)}`;
+    let targetUrl = rawUrl;
+    if (preferOriginal && isR2 && /\.thumb\.webp(\?|$)/i.test(targetUrl)) {
+      targetUrl = targetUrl.replace(/\.thumb\.webp(\?|$)/i, '$1');
     }
-    return /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+    if (isR2 && (!targetUrl.includes('X-Amz-Signature=') || targetUrl !== rawUrl)) {
+      const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:8787').replace(/\/+$/, '');
+      return `${apiUrl}/api/images/proxy?url=${encodeURIComponent(targetUrl)}`;
+    }
+    return /^https?:\/\//i.test(targetUrl) ? targetUrl : '';
   };
 
   const getProxyFallbackUrl = (rawUrl) => {
@@ -983,7 +992,7 @@ export default function GamesView({
     return '';
   };
 
-  // Helper para extraer URL limpia de una foto descartando videos
+  // Helper para extraer URL optimizada (miniatura) para mostrar en tarjetas/galerías rápido
   const extractPhotoUrl = (img) => {
     if (!img) return null;
     if (typeof img === 'string') {
@@ -991,22 +1000,145 @@ export default function GamesView({
       return img;
     }
     if (img.isVideo) return null;
-    const u = img.src || img.url || img.original_url || img.thumbnailUrl;
+    const u = img.thumb_url || img.src || img.url || img.original_url || img.thumbnailUrl;
     if (typeof u === 'string' && !u.match(/\.(mp4|webm|mov)$/i)) return u;
     return null;
   };
 
-  // Lanzar Sudoku directamente con la dificultad seleccionada
-  const launchSudoku = (size) => {
+  // Helper para extraer URL en CALIDAD ORIGINAL (HD) para crear y armar el rompecabezas sin borrosidad
+  const extractOriginalPhotoUrl = (img) => {
+    if (!img) return null;
+    if (typeof img === 'string') {
+      if (img.match(/\.(mp4|webm|mov)$/i)) return null;
+      return img;
+    }
+    if (img.isVideo) return null;
+    const u = img.original_url || img.url || img.src || img.thumb_url || img.thumbnailUrl;
+    if (typeof u === 'string' && !u.match(/\.(mp4|webm|mov)$/i)) return u;
+    return null;
+  };
+
+  // Lanzar Sudoku (Solo, Cooperativo en pareja o 1v1 Duelo en pareja)
+  const launchSudoku = (size, modeOverride = null, joinRoomStatus = null) => {
     setSudokuModalOpen(false);
-    setActiveParams(`size=${size}`);
+    if (joinRoomStatus?.roomId) {
+      const m = joinRoomStatus.mode === 'versus' ? 'versus' : 'coop';
+      const sz = joinRoomStatus.size || size || 9;
+      setActiveParams(`size=${sz}&mode=${m}&join=1&room=${encodeURIComponent(joinRoomStatus.roomId)}`);
+      setActiveGame('sudoku');
+      return;
+    }
+    const mode = modeOverride || sudokuPlayMode || 'solo';
+    if (mode === 'solo') {
+      setActiveParams(`size=${size}&mode=solo`);
+    } else {
+      const coupleKey = getCoupleBaseKey();
+      const roomId = `couple_${mode === 'versus' ? '1v1' : 'coop'}_${coupleKey}`;
+      setActiveParams(`size=${size}&mode=${mode}&force=1&room=${encodeURIComponent(roomId)}`);
+    }
     setActiveGame('sudoku');
   };
 
-  // Lanzar Rompecabezas con una foto al azar o una foto elegida y cantidad de piezas
-  const launchRandomPuzzle = (level = 60, specificPhoto = null) => {
+  const getCoupleBaseKey = () => {
+    return userData?.coupleId || userData?.effectiveOwnerUid || userData?.ownerUid || user?.uid || 'couple_default';
+  };
+
+  const getPuzzleCoupleRoomId = () => {
+    return `couple_${getCoupleBaseKey()}`;
+  };
+
+  // Unirse en 1 clic a la sala activa de Pool 3D en pareja desde el Catálogo
+  const launchPoolCoupleJoin = (roomStatus) => {
+    if (!roomStatus?.roomId) {
+      handlePlayGame('pool');
+      return;
+    }
+    const mode = roomStatus.mode === '2v2' ? '2v2' : '1v1';
+    const subMode = roomStatus.subMode || (mode === '1v1' ? '1v1_online' : '2v2_cpu');
+    setActiveParams(
+      `autoJoin=1&poolRoom=${encodeURIComponent(roomStatus.roomId)}&poolMode=${encodeURIComponent(mode)}&poolSubMode=${encodeURIComponent(subMode)}`
+    );
+    setActiveGame('pool');
+  };
+
+  // Consultar periódicamente si la pareja tiene una partida cooperativa en curso (Rompecabezas o Pool 3D)
+  // Se pausa automáticamente si la pestaña está en segundo plano para no gastar recursos ni llamadas innecesarias.
+  useEffect(() => {
+    if (activeGame) return;
+    let cancelled = false;
+    const coupleKey = getCoupleBaseKey();
+    const puzzleRoomId = `couple_${coupleKey}`;
+    const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:8787').replace(/\/+$/, '');
+
+    const checkRooms = async () => {
+      if (document.hidden) return;
+      try {
+        const [puzzleRes, poolRes, sudokuRes] = await Promise.all([
+          fetch(`${apiUrl}/api/puzzle/status?room=${encodeURIComponent(puzzleRoomId)}`).catch(() => null),
+          fetch(`${apiUrl}/api/pool/couple-status?coupleId=${encodeURIComponent(coupleKey)}`).catch(() => null),
+          fetch(`${apiUrl}/api/sudoku/couple-status?coupleId=${encodeURIComponent(coupleKey)}`).catch(() => null)
+        ]);
+        if (puzzleRes && puzzleRes.ok) {
+          const data = await puzzleRes.json();
+          if (!cancelled) setPuzzleCoopRoomStatus(data);
+        }
+        if (poolRes && poolRes.ok) {
+          const data = await poolRes.json();
+          if (!cancelled) setPoolCoopRoomStatus(data);
+        }
+        if (sudokuRes && sudokuRes.ok) {
+          const data = await sudokuRes.json();
+          if (!cancelled) setSudokuCoopRoomStatus(data);
+        }
+      } catch (_) {}
+    };
+
+    const handleVisibility = () => {
+      if (!document.hidden) checkRooms();
+    };
+
+    checkRooms();
+    const interval = setInterval(checkRooms, 4500);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [activeGame, userData?.coupleId, userData?.effectiveOwnerUid, userData?.ownerUid, user?.uid]);
+
+  // Lanzar Rompecabezas con una foto al azar o una foto elegida y cantidad de piezas (solo o cooperativo en pareja)
+  const launchRandomPuzzle = (level = 60, specificPhoto = null, coopOpts = null) => {
+    const isCoop = coopOpts?.coop !== undefined ? Boolean(coopOpts.coop) : puzzlePlayMode === 'coop';
+    const isJoining = Boolean(coopOpts?.join);
+    const roomId = getPuzzleCoupleRoomId();
+
     setPuzzleModalOpen(false);
-    let pool = (globalImages || []).map(extractPhotoUrl).filter(Boolean);
+
+    if (isCoop && isJoining) {
+      try { sessionStorage.removeItem('puzzle_portrait_override'); } catch (e) { }
+      setActiveParams(`coop=1&join=1&room=${encodeURIComponent(roomId)}&level=${level}`);
+      setActiveGame('puzzle');
+      setPuzzleSelectedPhoto(null);
+      return;
+    }
+
+    // Para jugar el rompecabezas usamos SIEMPRE la URL original (HD) para que las piezas no se vean borrosas
+    const originalByKey = {};
+    (globalImages || []).forEach((img) => {
+      const orig = extractOriginalPhotoUrl(img);
+      if (!orig) return;
+      const keys = [
+        getCleanPhotoKey(orig),
+        getCleanPhotoKey(img?.thumb_url),
+        getCleanPhotoKey(img?.src),
+        getCleanPhotoKey(img?.public_id),
+        getCleanPhotoKey(img?.thumb_public_id)
+      ].filter(Boolean);
+      keys.forEach(k => { originalByKey[k] = orig; });
+    });
+
+    let pool = (globalImages || []).map(extractOriginalPhotoUrl).filter(Boolean);
 
     // Fallback si aún no hay fotos en memoria: localStorage o DEMO_IMAGES
     if (pool.length === 0) {
@@ -1015,17 +1147,17 @@ export default function GamesView({
         if (cached) {
           const parsed = JSON.parse(cached);
           if (parsed.images) {
-            pool = parsed.images.map(extractPhotoUrl).filter(Boolean);
+            pool = parsed.images.map(extractOriginalPhotoUrl).filter(Boolean);
           }
         }
       } catch (e) { }
     }
 
     if (pool.length === 0 && Array.isArray(DEMO_IMAGES)) {
-      pool = DEMO_IMAGES.map(extractPhotoUrl).filter(Boolean);
+      pool = DEMO_IMAGES.map(extractOriginalPhotoUrl).filter(Boolean);
     }
 
-    // Guardar la lista para que dentro del juego puedan pedir "otra foto al azar"
+    // Guardar la lista en calidad original para que "otra foto al azar" también cargue en HD
     try {
       sessionStorage.setItem('couple_photos', JSON.stringify(pool));
     } catch (e) { }
@@ -1033,9 +1165,16 @@ export default function GamesView({
     let chosenPhoto = specificPhoto;
     let referenceId = '';
     if (specificPhoto && typeof specificPhoto === 'object') {
-      chosenPhoto = specificPhoto.playUrl || specificPhoto.displayUrl || specificPhoto.portrait || '';
-      const candRef = specificPhoto.referenceUrl || '';
+      const keyCand = specificPhoto.photoKey || getCleanPhotoKey(specificPhoto.playUrl || specificPhoto.referenceUrl || specificPhoto.displayUrl);
+      chosenPhoto = (keyCand && originalByKey[keyCand]) || specificPhoto.playUrl || specificPhoto.displayUrl || specificPhoto.portrait || '';
+      const candRef = (chosenPhoto && !chosenPhoto.startsWith('data:'))
+        ? chosenPhoto
+        : (specificPhoto.referenceUrl || chosenPhoto || '');
       referenceId = (candRef && (/^https?:\/\//i.test(candRef) || candRef.startsWith('/'))) ? candRef : '';
+    } else if (typeof specificPhoto === 'string' && specificPhoto) {
+      const keyCand = getCleanPhotoKey(specificPhoto);
+      chosenPhoto = (keyCand && originalByKey[keyCand]) || specificPhoto;
+      referenceId = chosenPhoto;
     }
 
     if (!chosenPhoto) {
@@ -1049,17 +1188,19 @@ export default function GamesView({
       sessionStorage.setItem('puzzle_random_photo', referenceId || chosenPhoto);
     } catch (e) { }
 
+    const coopQuery = isCoop ? `&coop=1&force=1&room=${encodeURIComponent(roomId)}` : '';
+
     // Si es un retrato en base64 (de una foto eliminada de la galería), pasar por sessionStorage para evitar URLs enormes
     if (chosenPhoto.startsWith('data:')) {
       try {
         sessionStorage.setItem('puzzle_portrait_override', chosenPhoto);
       } catch (e) { }
-      setActiveParams(`img=__portrait__&level=${level}`);
+      setActiveParams(`img=__portrait__&level=${level}${coopQuery}`);
     } else {
       try {
         sessionStorage.removeItem('puzzle_portrait_override');
       } catch (e) { }
-      setActiveParams(`img=${encodeURIComponent(chosenPhoto)}&level=${level}`);
+      setActiveParams(`img=${encodeURIComponent(chosenPhoto)}&level=${level}${coopQuery}`);
     }
     setActiveGame('puzzle');
     setPuzzleSelectedPhoto(null);
@@ -1375,7 +1516,7 @@ export default function GamesView({
           {/* Floating HUD during gameplay (top-right) - Siempre por encima del modal (z-[90]) para ver cómo suben el LP y las Monedas en vivo */}
           {activeGame && (activeGame !== 'pool' || coinBurst || coinPulseActive || lpBurst || lpPulseActive || roundRewardNotice) && (
             <div
-              className="fixed top-[5px] right-3 h-7 lg:top-2 lg:right-5 lg:h-8 z-[90] flex items-center gap-1.5 sm:gap-2 pointer-events-auto animate-in fade-in zoom-in-95 duration-300"
+              className={`fixed top-[5px] right-3 h-7 lg:top-2 lg:right-5 lg:h-8 z-[90] flex items-center gap-1.5 sm:gap-2 pointer-events-auto animate-in fade-in zoom-in-95 duration-300 ${activeGame === 'puzzle' ? 'arcade-puzzle-hud-pills' : ''}`}
             >
               {/* Rank / LP indicator in game */}
               {(() => {
@@ -1859,23 +2000,32 @@ export default function GamesView({
                   photoPool = DEMO_IMAGES.map(extractPhotoUrl).filter(Boolean);
                 }
 
-                // Mapa de fotos actuales en la galería por su clave limpia (incluyendo src, original_url y public_id)
+                // Mapa de fotos actuales en la galería: optimizada (display) y original HD (para armar el rompecabezas)
                 const liveGalleryByKey = {};
+                const liveOriginalByKey = {};
                 (globalImages || []).forEach((img) => {
-                  const u = extractPhotoUrl(img);
-                  if (!u) return;
-                  const k1 = getCleanPhotoKey(u);
-                  if (k1) liveGalleryByKey[k1] = u;
+                  const thumbU = extractPhotoUrl(img);
+                  const origU = extractOriginalPhotoUrl(img) || thumbU;
+                  if (!thumbU) return;
+                  const k1 = getCleanPhotoKey(thumbU);
+                  if (k1) {
+                    liveGalleryByKey[k1] = thumbU;
+                    liveOriginalByKey[k1] = origU;
+                  }
                   if (img && typeof img === 'object') {
                     [img.src, img.original_url, img.thumb_url, img.public_id, img.thumb_public_id].forEach((cand) => {
                       const ck = getCleanPhotoKey(cand);
-                      if (ck) liveGalleryByKey[ck] = u;
+                      if (ck) {
+                        liveGalleryByKey[ck] = thumbU;
+                        liveOriginalByKey[ck] = origU;
+                      }
                     });
                   }
                 });
                 photoPool.forEach((u) => {
                   const k = getCleanPhotoKey(u);
                   if (k && !liveGalleryByKey[k]) liveGalleryByKey[k] = u;
+                  if (k && !liveOriginalByKey[k]) liveOriginalByKey[k] = u;
                 });
 
                 // Consolidar entradas de completedPuzzles (fusionando posibles claves antiguas con query params)
@@ -2001,10 +2151,88 @@ export default function GamesView({
                       </div>
                     </div>
 
+                    {/* BANNER EN VIVO: SI TU PAREJA YA ESTÁ ARMANDO UN ROMPECABEZAS COOPERATIVO */}
+                    {puzzleCoopRoomStatus?.active && (() => {
+                      const activePartnerName =
+                        (puzzleCoopRoomStatus.players || []).find(p => p.uid !== user?.uid)?.name ||
+                        puzzleCoopRoomStatus.hostName ||
+                        'Tu pareja';
+                      return (
+                      <div className="rounded-2xl p-4 bg-gradient-to-r from-pink-600/25 via-fuchsia-600/20 to-purple-600/25 border border-pink-400/50 shadow-[0_0_30px_rgba(236,72,153,0.25)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-in fade-in duration-300">
+                        <div className="flex items-center gap-3">
+                          <span className="w-3 h-3 rounded-full bg-pink-400 animate-ping flex-none" />
+                          <div className="text-left">
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-pink-300 font-bold block">
+                              Sala Cooperativa Activa Ahora
+                            </span>
+                            <p className="text-xs sm:text-sm text-white font-semibold">
+                              <b>{activePartnerName}</b> está armando un rompecabezas de{' '}
+                              <span className="text-emerald-300 font-mono">{puzzleCoopRoomStatus.level} piezas</span>{' '}
+                              <span className="text-gray-300 font-mono">
+                                ({puzzleCoopRoomStatus.placedCount}/{puzzleCoopRoomStatus.total})
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => launchRandomPuzzle(puzzleCoopRoomStatus.level || 60, null, { coop: true, join: true })}
+                          className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-400 hover:to-rose-400 text-white font-bold text-xs uppercase tracking-wider shadow-[0_0_20px_rgba(236,72,153,0.45)] transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2 shrink-0"
+                        >
+                          <span>Unirme a armar juntos</span>
+                          <span>→</span>
+                        </button>
+                      </div>
+                      );
+                    })()}
+
                     {/* 2. GRID PRINCIPAL DE VISTA COMPLETA: PANEL DE JUEGO / DIFICULTAD (IZQUIERDA) + ÁLBUM DE RETRATOS Y GALERÍA (DERECHA) */}
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                      {/* COLUMNA IZQUIERDA (4 cols en desktop): Selector de Foto Activa y 5 Dificultades */}
+                      {/* COLUMNA IZQUIERDA (4 cols en desktop): Selector de Modo (Solo / Pareja), Foto Activa y 5 Dificultades */}
                       <div className="lg:col-span-5 xl:col-span-4 rounded-3xl p-5 bg-gradient-to-b from-[#1b1429]/95 to-[#0d0917]/95 border border-emerald-500/30 shadow-xl flex flex-col gap-4 lg:sticky lg:top-4">
+                        {/* Selector de Modo: Jugar Solo vs Con mi Pareja (Cooperativo) */}
+                        <div className="p-1.5 rounded-2xl bg-black/60 border border-white/10 grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setPuzzlePlayMode('solo')}
+                            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                              puzzlePlayMode === 'solo'
+                                ? 'bg-gradient-to-r from-emerald-500/30 to-teal-500/25 border border-emerald-400/50 text-emerald-200 shadow-[0_0_15px_rgba(16,185,129,0.2)]'
+                                : 'text-gray-400 hover:text-gray-200 border border-transparent'
+                            }`}
+                          >
+                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                              <circle cx="12" cy="7" r="4" />
+                            </svg>
+                            <span>Jugar Solo</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setPuzzlePlayMode('coop')}
+                            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                              puzzlePlayMode === 'coop'
+                                ? 'bg-gradient-to-r from-pink-500/35 to-purple-500/30 border border-pink-400/60 text-pink-100 shadow-[0_0_18px_rgba(236,72,153,0.3)]'
+                                : 'text-gray-400 hover:text-gray-200 border border-transparent'
+                            }`}
+                          >
+                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                              <circle cx="9" cy="7" r="4" />
+                              <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+                              <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                            </svg>
+                            <span>Con mi Pareja</span>
+                          </button>
+                        </div>
+
+                        {puzzlePlayMode === 'coop' && (
+                          <div className="px-3.5 py-2.5 rounded-2xl bg-pink-500/10 border border-pink-400/30 text-left text-[11px] text-pink-100/90 leading-relaxed">
+                            <b className="text-pink-300">Modo Cooperativo en Vivo:</b> Elige una foto y dificultad para abrir la mesa compartida. Los 2 podrán mover y encajar piezas al mismo tiempo.
+                          </div>
+                        )}
+
                         <div className="flex items-center justify-between border-b border-white/10 pb-3">
                           <div className="text-left">
                             <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-400 font-bold block">
@@ -2171,11 +2399,12 @@ export default function GamesView({
                             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
                               {completedPortraits.map((item, idx) => {
                                 const liveUrl = item.liveUrl || liveGalleryByKey[item.key];
+                                const liveOrigUrl = liveOriginalByKey[item.key] || liveOriginalByKey[getCleanPhotoKey(item.liveUrl)] || liveUrl;
                                 const isDeletedFromGallery = !liveUrl;
-                                // Priorizar la foto viva de la galería, el retrato base64 o la URL resuelta/respaldo
+                                // Display usa versión optimizada (rápida en el Hub); playSrc usa versión ORIGINAL HD (sin borrosidad)
                                 const fallbackGalleryImg = photoPool[idx % Math.max(1, photoPool.length)] || '/fotos/Imagenes-amor/Foto0144.jpg';
                                 const displaySrc = liveUrl || item.portrait || resolveStoredPuzzleUrl(item.url) || fallbackGalleryImg;
-                                const playSrc = liveUrl || item.portrait || resolveStoredPuzzleUrl(item.url) || fallbackGalleryImg;
+                                const playSrc = liveOrigUrl || resolveStoredPuzzleUrl(item.url, true) || item.portrait || fallbackGalleryImg;
                                 const maxP = item.maxPieces || Math.max(...(item.levels || [30]));
                                 const diffInfo = getPuzzleDifficultyInfo(maxP);
                                 const isSelected = selObj && selObj.photoKey === item.key;
@@ -2187,7 +2416,7 @@ export default function GamesView({
                                       photoKey: item.key,
                                       displayUrl: displaySrc,
                                       playUrl: playSrc,
-                                      referenceUrl: liveUrl || resolveStoredPuzzleUrl(item.url) || displaySrc,
+                                      referenceUrl: liveOrigUrl || resolveStoredPuzzleUrl(item.url) || displaySrc,
                                       portrait: item.portrait,
                                       levels: item.levels || [],
                                       maxPieces: maxP,
@@ -2312,8 +2541,8 @@ export default function GamesView({
                                     onClick={() => setPuzzleSelectedPhoto({
                                       photoKey,
                                       displayUrl: url,
-                                      playUrl: url,
-                                      referenceUrl: url,
+                                      playUrl: liveOriginalByKey[photoKey] || url,
+                                      referenceUrl: liveOriginalByKey[photoKey] || url,
                                       levels: [],
                                       maxPieces: 0,
                                       isDeletedFromGallery: false
@@ -2363,17 +2592,163 @@ export default function GamesView({
             <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 py-4 flex flex-col justify-center items-center">
               {/* ================= CATÁLOGO CENTRADO CON FONDOS DE ICONOS-ARCADE ================= */}
               <div className="w-full max-w-5xl flex flex-col items-center justify-center my-auto animate-in fade-in duration-300">
+                {/* AVISO EN VIVO EN EL CATÁLOGO: SI TU PAREJA TIENE UNA PARTIDA DE ROMPECABEZAS ABIERTA */}
+                {puzzleCoopRoomStatus?.active && (() => {
+                  const activePartnerName =
+                    (puzzleCoopRoomStatus.players || []).find(p => p.uid !== user?.uid)?.name ||
+                    puzzleCoopRoomStatus.hostName ||
+                    'Tu pareja';
+                  return (
+                  <div className="w-full mb-5 rounded-2xl p-4 bg-gradient-to-r from-pink-600/30 via-fuchsia-600/20 to-emerald-600/25 border border-pink-400/60 shadow-[0_0_32px_rgba(236,72,153,0.3)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2 duration-300">
+                    <div className="flex items-center gap-3">
+                      <span className="relative flex h-3.5 w-3.5 flex-none">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-pink-400 opacity-80" />
+                        <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-pink-500 shadow-[0_0_10px_#ec4899]" />
+                      </span>
+                      <div className="text-left">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-pink-200 font-bold block">
+                          Jugada en Vivo · Rompecabezas en Pareja
+                        </span>
+                        <p className="text-xs sm:text-sm text-white font-semibold mt-0.5">
+                          <b>{activePartnerName}</b> te espera armando un rompecabezas de{' '}
+                          <span className="text-emerald-300 font-mono">{puzzleCoopRoomStatus.level} piezas</span>{' '}
+                          <span className="text-gray-200 font-mono">
+                            ({puzzleCoopRoomStatus.placedCount}/{puzzleCoopRoomStatus.total})
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => launchRandomPuzzle(puzzleCoopRoomStatus.level || 60, null, { coop: true, join: true })}
+                      className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 via-rose-500 to-fuchsia-500 hover:from-pink-400 hover:to-fuchsia-400 text-white font-bold text-xs uppercase tracking-wider shadow-[0_0_22px_rgba(236,72,153,0.5)] transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2 shrink-0"
+                    >
+                      <span>Unirme a la partida</span>
+                      <span>→</span>
+                    </button>
+                  </div>
+                  );
+                })()}
+
+                {/* AVISO EN VIVO EN EL CATÁLOGO: SI TU PAREJA TIENE UNA PARTIDA DE POOL 3D ABIERTA */}
+                {poolCoopRoomStatus?.active && (() => {
+                  const poolPartnerName =
+                    (poolCoopRoomStatus.players || []).find(p => p.uid !== user?.uid)?.name ||
+                    poolCoopRoomStatus.hostName ||
+                    'Tu pareja';
+                  return (
+                  <div className="w-full mb-5 rounded-2xl p-4 bg-gradient-to-r from-purple-600/30 via-fuchsia-600/20 to-indigo-600/25 border border-purple-400/60 shadow-[0_0_32px_rgba(168,85,247,0.32)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2 duration-300">
+                    <div className="flex items-center gap-3">
+                      <span className="relative flex h-3.5 w-3.5 flex-none">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-purple-400 opacity-80" />
+                        <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-purple-400 shadow-[0_0_10px_#c084fc]" />
+                      </span>
+                      <div className="text-left">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-purple-200 font-bold block">
+                          Jugada en Vivo · Pool 3D ({poolCoopRoomStatus.modeLabel || 'En Pareja'})
+                        </span>
+                        <p className="text-xs sm:text-sm text-white font-semibold mt-0.5">
+                          <b>{poolPartnerName}</b> te espera en la mesa de Pool 3D{' '}
+                          <span className="text-purple-200 font-mono">
+                            ({poolCoopRoomStatus.playersCount || 1}/2 jugadores)
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => launchPoolCoupleJoin(poolCoopRoomStatus)}
+                      className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 via-fuchsia-500 to-pink-500 hover:from-purple-400 hover:to-pink-400 text-white font-bold text-xs uppercase tracking-wider shadow-[0_0_22px_rgba(168,85,247,0.5)] transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2 shrink-0"
+                    >
+                      <span>Unirme a la mesa</span>
+                      <span>→</span>
+                    </button>
+                  </div>
+                  );
+                })()}
+
+                {/* AVISO EN VIVO EN EL CATÁLOGO: SI TU PAREJA TIENE UNA PARTIDA DE SUDOKU ABIERTA */}
+                {sudokuCoopRoomStatus?.active && (() => {
+                  const sudokuPartnerName =
+                    (sudokuCoopRoomStatus.players || []).find(p => p.uid !== user?.uid)?.name ||
+                    sudokuCoopRoomStatus.hostName ||
+                    'Tu pareja';
+                  return (
+                  <div className="w-full mb-5 rounded-2xl p-4 bg-gradient-to-r from-sky-600/30 via-indigo-600/20 to-pink-600/25 border border-sky-400/60 shadow-[0_0_32px_rgba(56,189,248,0.3)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2 duration-300">
+                    <div className="flex items-center gap-3">
+                      <span className="relative flex h-3.5 w-3.5 flex-none">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-80" />
+                        <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-sky-400 shadow-[0_0_10px_#38bdf8]" />
+                      </span>
+                      <div className="text-left">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-sky-200 font-bold block">
+                          Jugada en Vivo · Sudoku ({sudokuCoopRoomStatus.modeLabel || 'En Pareja'})
+                        </span>
+                        <p className="text-xs sm:text-sm text-white font-semibold mt-0.5">
+                          <b>{sudokuPartnerName}</b> te espera en Sudoku{' '}
+                          <span className="text-sky-200 font-mono">
+                            {sudokuCoopRoomStatus.size === 6 ? 'Fácil' : sudokuCoopRoomStatus.size === 12 ? 'Difícil' : 'Normal'}
+                          </span>
+                          {sudokuCoopRoomStatus.mode === 'coop' && sudokuCoopRoomStatus.totalToFill > 0 && (
+                            <span className="text-gray-200 font-mono">
+                              {' '}({sudokuCoopRoomStatus.filledCount}/{sudokuCoopRoomStatus.totalToFill})
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => launchSudoku(sudokuCoopRoomStatus.size || 9, sudokuCoopRoomStatus.mode, sudokuCoopRoomStatus)}
+                      className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-bold text-xs uppercase tracking-wider shadow-[0_0_22px_rgba(56,189,248,0.5)] transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2 shrink-0"
+                    >
+                      <span>Unirme al Sudoku</span>
+                      <span>→</span>
+                    </button>
+                  </div>
+                  );
+                })()}
+
                 {/* Cuadrícula de Tarjetas con Fondos Animados y SVGs de iconos-arcade.html */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 md:gap-6 w-full justify-center">
-                  {ALL_GAMES.map((game) => (
+                  {ALL_GAMES.map((game) => {
+                    const isPuzzleLive = game.id === 'puzzle' && Boolean(puzzleCoopRoomStatus?.active);
+                    const isPoolLive = game.id === 'pool' && Boolean(poolCoopRoomStatus?.active);
+                    const isSudokuLive = game.id === 'sudoku' && Boolean(sudokuCoopRoomStatus?.active);
+                    const isCardLive = isPuzzleLive || isPoolLive || isSudokuLive;
+                    const livePartnerName = isPoolLive
+                      ? ((poolCoopRoomStatus?.players || []).find(p => p.uid !== user?.uid)?.name || poolCoopRoomStatus?.hostName || 'Pareja')
+                      : isSudokuLive
+                        ? ((sudokuCoopRoomStatus?.players || []).find(p => p.uid !== user?.uid)?.name || sudokuCoopRoomStatus?.hostName || 'Pareja')
+                        : ((puzzleCoopRoomStatus?.players || []).find(p => p.uid !== user?.uid)?.name || puzzleCoopRoomStatus?.hostName || 'Pareja');
+                    return (
                     <div
                       key={game.id}
-                      className={`arcade-card group ${game.comingSoon ? 'opacity-90 hover:opacity-100 cursor-default' : ''}`}
+                      className={`arcade-card group relative ${game.comingSoon ? 'opacity-90 hover:opacity-100 cursor-default' : ''} ${isPuzzleLive ? 'ring-2 ring-pink-400/80 shadow-[0_0_32px_rgba(236,72,153,0.38)]' : ''} ${isPoolLive ? 'ring-2 ring-purple-400/85 shadow-[0_0_32px_rgba(168,85,247,0.42)]' : ''} ${isSudokuLive ? 'ring-2 ring-sky-400/85 shadow-[0_0_32px_rgba(56,189,248,0.42)]' : ''}`}
                       style={{ '--c': game.c }}
                       onClick={() => {
-                        if (!game.comingSoon) handlePlayGame(game.id);
+                        if (game.comingSoon) return;
+                        if (isPuzzleLive) {
+                          launchRandomPuzzle(puzzleCoopRoomStatus.level || 60, null, { coop: true, join: true });
+                        } else if (isPoolLive) {
+                          launchPoolCoupleJoin(poolCoopRoomStatus);
+                        } else if (isSudokuLive) {
+                          launchSudoku(sudokuCoopRoomStatus.size || 9, sudokuCoopRoomStatus.mode, sudokuCoopRoomStatus);
+                        } else {
+                          handlePlayGame(game.id);
+                        }
                       }}
                     >
+                      {/* Badge EN VIVO en la esquina superior cuando hay sala de pareja activa */}
+                      {isCardLive && (
+                        <div className={`absolute top-3 right-3 z-20 px-2.5 py-1 rounded-full border flex items-center gap-1.5 backdrop-blur-sm ${isPoolLive ? 'bg-purple-600/95 border-purple-200/70 shadow-[0_0_16px_rgba(168,85,247,0.75)]' : isSudokuLive ? 'bg-sky-600/95 border-sky-200/70 shadow-[0_0_16px_rgba(56,189,248,0.75)]' : 'bg-pink-600/95 border-pink-200/70 shadow-[0_0_16px_rgba(236,72,153,0.7)]'}`}>
+                          <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-white">
+                            En vivo · {livePartnerName}
+                          </span>
+                        </div>
+                      )}
+
                       {/* Fondo animado del juego con su icono en primer plano */}
                       <div
                         className={`arcade-scene s-${game.sceneKey}`}
@@ -2387,7 +2762,13 @@ export default function GamesView({
                             {game.name}
                           </b>
                           <small className="text-xs text-gray-400 font-medium block mt-0.5">
-                            {game.desc}
+                            {isPuzzleLive
+                              ? `${livePartnerName} está jugando (${puzzleCoopRoomStatus.placedCount}/${puzzleCoopRoomStatus.total} piezas)`
+                              : isPoolLive
+                                ? `${livePartnerName} te espera · ${poolCoopRoomStatus.modeLabel || 'En Pareja'}`
+                                : isSudokuLive
+                                  ? `${livePartnerName} te espera · ${sudokuCoopRoomStatus.modeLabel || 'En Pareja'}`
+                                  : game.desc}
                           </small>
                         </div>
 
@@ -2402,6 +2783,35 @@ export default function GamesView({
                             </svg>
                             <span>PRÓXIMAMENTE</span>
                           </button>
+                        ) : isCardLive ? (
+                          <div className="w-full mt-3 flex flex-col gap-1.5">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (isPoolLive) {
+                                  launchPoolCoupleJoin(poolCoopRoomStatus);
+                                } else if (isSudokuLive) {
+                                  launchSudoku(sudokuCoopRoomStatus.size || 9, sudokuCoopRoomStatus.mode, sudokuCoopRoomStatus);
+                                } else {
+                                  launchRandomPuzzle(puzzleCoopRoomStatus.level || 60, null, { coop: true, join: true });
+                                }
+                              }}
+                              className={`w-full py-2.5 px-4 rounded-xl font-bold text-xs md:text-sm tracking-wider uppercase flex items-center justify-center gap-2 shadow-lg transition-all duration-200 active:scale-95 cursor-pointer text-white ${isPoolLive ? 'bg-gradient-to-r from-purple-500 via-fuchsia-500 to-pink-500 hover:from-purple-400 hover:to-pink-400 shadow-[0_4px_18px_rgba(168,85,247,0.45)]' : isSudokuLive ? 'bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 shadow-[0_4px_18px_rgba(56,189,248,0.45)]' : 'bg-gradient-to-r from-pink-500 via-rose-500 to-fuchsia-500 hover:from-pink-400 hover:to-fuchsia-400 shadow-[0_4px_18px_rgba(236,72,153,0.45)]'}`}
+                            >
+                              <span>UNIRME EN VIVO</span>
+                              <span>→</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handlePlayGame(game.id);
+                              }}
+                              className="text-[10px] text-gray-300 hover:text-white underline underline-offset-2 cursor-pointer transition-colors"
+                            >
+                              {isPoolLive || isSudokuLive ? 'O elegir otro modo' : 'O abrir galería / jugar solo'}
+                            </button>
+                          </div>
                         ) : (
                           <button
                             onClick={(e) => {
@@ -2422,20 +2832,21 @@ export default function GamesView({
                         )}
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               </div>
             </main>
           )}
 
-          {/* Modal interactivo de selección de dificultad para Sudoku */}
+          {/* Modal interactivo de selección de modo (Solo / Cooperativo / 1v1 Duelo) y dificultad para Sudoku */}
           {sudokuModalOpen && (
             <div
               className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
               onClick={() => setSudokuModalOpen(false)}
             >
               <div
-                className="relative w-full max-w-[340px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-3xl px-5 py-4 bg-gradient-to-b from-[#1b152b] to-[#0c0915] border border-pink-500/30 shadow-[0_0_50px_rgba(236,72,153,0.3)] flex flex-col items-center text-center animate-in zoom-in-95 duration-200"
+                className="relative w-full max-w-[390px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-3xl px-5 py-4 bg-gradient-to-b from-[#1b152b] to-[#0c0915] border border-sky-500/35 shadow-[0_0_50px_rgba(56,189,248,0.28)] flex flex-col items-center text-center animate-in zoom-in-95 duration-200"
                 onClick={(e) => e.stopPropagation()}
               >
                 {/* Botón cerrar */}
@@ -2447,15 +2858,72 @@ export default function GamesView({
                 </button>
 
                 {/* Icono decorativo */}
-                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-500/20 to-pink-500/20 border border-blue-400/30 flex items-center justify-center text-xl shadow-inner mb-2">
+                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-500/20 to-pink-500/20 border border-sky-400/35 flex items-center justify-center text-xl shadow-inner mb-2">
                   🔢
                 </div>
 
                 <h3 className="text-lg font-serif italic font-bold text-transparent bg-clip-text bg-gradient-to-r from-pink-300 via-sky-200 to-indigo-200">
                   Sudoku Pareja
                 </h3>
-                <p className="text-xs text-gray-400 mt-0.5 mb-3.5">
-                  Elige la dificultad para comenzar a jugar:
+
+                {/* Atajo rápido si tu pareja ya tiene una sala abierta */}
+                {sudokuCoopRoomStatus?.active && (
+                  <button
+                    type="button"
+                    onClick={() => launchSudoku(sudokuCoopRoomStatus.size || 9, sudokuCoopRoomStatus.mode, sudokuCoopRoomStatus)}
+                    className="w-full mt-2.5 mb-1 py-2 px-3 rounded-xl bg-gradient-to-r from-sky-500/30 to-pink-500/30 border border-sky-400/60 text-white text-xs font-bold flex items-center justify-between gap-2 hover:from-sky-500/45 hover:to-pink-500/45 transition-all cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 text-left">
+                      <span className="w-2 h-2 rounded-full bg-sky-300 animate-ping" />
+                      <span>{(sudokuCoopRoomStatus.players || []).find(p => p.uid !== user?.uid)?.name || sudokuCoopRoomStatus.hostName || 'Tu pareja'} está jugando ({sudokuCoopRoomStatus.modeLabel})</span>
+                    </span>
+                    <span className="text-sky-200 shrink-0">Unirme →</span>
+                  </button>
+                )}
+
+                {/* Selector de 3 Modos: Solo / Cooperativo / 1v1 Duelo */}
+                <div className="w-full mt-2.5 mb-2 p-1 rounded-2xl bg-black/60 border border-white/10 grid grid-cols-3 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setSudokuPlayMode('solo')}
+                    className={`py-2 px-2 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                      sudokuPlayMode === 'solo'
+                        ? 'bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.2)]'
+                        : 'text-gray-400 hover:text-gray-200 border border-transparent'
+                    }`}
+                  >
+                    Solo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSudokuPlayMode('coop')}
+                    className={`py-2 px-2 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                      sudokuPlayMode === 'coop'
+                        ? 'bg-pink-500/30 border border-pink-400/55 text-pink-100 shadow-[0_0_12px_rgba(236,72,153,0.25)]'
+                        : 'text-gray-400 hover:text-gray-200 border border-transparent'
+                    }`}
+                  >
+                    Entre los 2
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSudokuPlayMode('versus')}
+                    className={`py-2 px-2 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                      sudokuPlayMode === 'versus'
+                        ? 'bg-sky-500/30 border border-sky-400/55 text-sky-100 shadow-[0_0_12px_rgba(56,189,248,0.25)]'
+                        : 'text-gray-400 hover:text-gray-200 border border-transparent'
+                    }`}
+                  >
+                    1v1 Duelo
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-gray-300 mb-3 leading-relaxed">
+                  {sudokuPlayMode === 'solo'
+                    ? 'Resuelve el tablero individual a tu ritmo y suma LP y oro.'
+                    : sudokuPlayMode === 'coop'
+                      ? 'Mismo tablero en vivo: los 2 colocan números juntos y ven dónde apunta el otro.'
+                      : 'Carrera 1v1 sobre el mismo tablero: el primero en terminarlo gana el duelo.'}
                 </p>
 
                 {/* Opciones de Dificultad (SIN dimensiones numéricas 6x6, 9x9, 12x12) */}
@@ -2468,7 +2936,9 @@ export default function GamesView({
                       <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 group-hover:scale-125 transition-transform shadow-[0_0_8px_#34d399]" />
                       <span className="text-sm font-semibold">Fácil</span>
                     </div>
-                    <span className="text-xs text-emerald-400/80 group-hover:text-emerald-200">Jugar →</span>
+                    <span className="text-xs text-emerald-400/80 group-hover:text-emerald-200">
+                      {sudokuPlayMode === 'solo' ? 'Jugar →' : sudokuPlayMode === 'coop' ? 'Abrir Sala →' : 'Desafiar 1v1 →'}
+                    </span>
                   </button>
 
                   <button
@@ -2479,7 +2949,9 @@ export default function GamesView({
                       <span className="w-2.5 h-2.5 rounded-full bg-sky-400 group-hover:scale-125 transition-transform shadow-[0_0_8px_#38bdf8]" />
                       <span className="text-sm font-semibold">Normal</span>
                     </div>
-                    <span className="text-xs text-sky-400/80 group-hover:text-sky-200">Jugar →</span>
+                    <span className="text-xs text-sky-400/80 group-hover:text-sky-200">
+                      {sudokuPlayMode === 'solo' ? 'Jugar →' : sudokuPlayMode === 'coop' ? 'Abrir Sala →' : 'Desafiar 1v1 →'}
+                    </span>
                   </button>
 
                   <button
@@ -2490,7 +2962,9 @@ export default function GamesView({
                       <span className="w-2.5 h-2.5 rounded-full bg-pink-400 group-hover:scale-125 transition-transform shadow-[0_0_8px_#f472b6]" />
                       <span className="text-sm font-semibold">Difícil</span>
                     </div>
-                    <span className="text-xs text-pink-400/80 group-hover:text-pink-200">Jugar →</span>
+                    <span className="text-xs text-pink-400/80 group-hover:text-pink-200">
+                      {sudokuPlayMode === 'solo' ? 'Jugar →' : sudokuPlayMode === 'coop' ? 'Abrir Sala →' : 'Desafiar 1v1 →'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -2566,22 +3040,30 @@ export default function GamesView({
                 {puzzleTab === 'gallery' && !puzzleSelectedPhoto && (
                   <div className="w-full flex flex-col gap-2.5 text-left">
                     {(() => {
-                      let photoPool = (globalImages || []).map(extractPhotoUrl).filter(Boolean);
-                      if (photoPool.length === 0) {
+                      let rawItems = Array.isArray(globalImages) && globalImages.length > 0 ? globalImages : [];
+                      if (rawItems.length === 0) {
                         try {
                           const cached = JSON.parse(localStorage.getItem('demo-images-v1') || '{}');
-                          if (cached.images) photoPool = cached.images.map(extractPhotoUrl).filter(Boolean);
+                          if (cached.images) rawItems = cached.images;
                         } catch (e) { }
                       }
-                      if (photoPool.length === 0 && Array.isArray(DEMO_IMAGES)) {
-                        photoPool = DEMO_IMAGES.map(extractPhotoUrl).filter(Boolean);
+                      if (rawItems.length === 0 && Array.isArray(DEMO_IMAGES)) {
+                        rawItems = DEMO_IMAGES;
                       }
 
-                      // Mapa de fotos actuales en la galería por su clave limpia
+                      // Miniatura optimizada para vista previa rápida + URL original HD para jugar el rompecabezas
+                      const photoPool = rawItems.map(extractPhotoUrl).filter(Boolean);
                       const liveGalleryByKey = {};
-                      photoPool.forEach((u) => {
-                        const k = getCleanPhotoKey(u);
-                        if (k) liveGalleryByKey[k] = u;
+                      const liveOriginalByKey = {};
+                      rawItems.forEach((img) => {
+                        const thumbUrl = extractPhotoUrl(img);
+                        const origUrl = extractOriginalPhotoUrl(img);
+                        if (!thumbUrl && !origUrl) return;
+                        const k = getCleanPhotoKey(origUrl || thumbUrl);
+                        if (k) {
+                          liveGalleryByKey[k] = thumbUrl || origUrl;
+                          liveOriginalByKey[k] = origUrl || thumbUrl;
+                        }
                       });
 
                       // Consolidar entradas de completedPuzzles (fusionando posibles claves antiguas con query params)
@@ -2634,10 +3116,11 @@ export default function GamesView({
                               <div className="grid grid-cols-2 gap-2">
                                 {completedPortraits.map((item, idx) => {
                                   const liveUrl = liveGalleryByKey[item.key];
+                                  const liveOrigUrl = liveOriginalByKey[item.key] || liveUrl;
                                   const isDeletedFromGallery = !liveUrl;
-                                  // Priorizar el retrato en base64 o la foto viva de la galería
-                                  const displaySrc = item.portrait || liveUrl || item.url;
-                                  const playSrc = liveUrl || item.portrait || item.url;
+                                  // Mostrar miniatura optimizada en tarjeta; usar original HD al jugar
+                                  const displaySrc = liveUrl || item.portrait || item.url;
+                                  const playSrc = liveOrigUrl || resolveStoredPuzzleUrl(item.url, true) || item.portrait || item.url;
                                   const maxP = item.maxPieces || Math.max(...(item.levels || [30]));
                                   const diffInfo = getPuzzleDifficultyInfo(maxP);
 
@@ -2648,7 +3131,7 @@ export default function GamesView({
                                         photoKey: item.key,
                                         displayUrl: displaySrc,
                                         playUrl: playSrc,
-                                        referenceUrl: liveUrl || item.url || item.key,
+                                        referenceUrl: liveOrigUrl || item.url || item.key,
                                         portrait: item.portrait,
                                         levels: item.levels || [],
                                         maxPieces: maxP,
@@ -2741,14 +3224,15 @@ export default function GamesView({
                               <div className="grid grid-cols-3 gap-2">
                                 {uncompletedGalleryPhotos.map((url, idx) => {
                                   const photoKey = getCleanPhotoKey(url) || `foto_${idx}`;
+                                  const playOriginalUrl = liveOriginalByKey[photoKey] || url;
                                   return (
                                     <div
                                       key={url + idx}
                                       onClick={() => setPuzzleSelectedPhoto({
                                         photoKey,
                                         displayUrl: url,
-                                        playUrl: url,
-                                        referenceUrl: url,
+                                        playUrl: playOriginalUrl,
+                                        referenceUrl: playOriginalUrl,
                                         levels: [],
                                         maxPieces: 0,
                                         isDeletedFromGallery: false

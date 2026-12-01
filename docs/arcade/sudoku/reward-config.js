@@ -27,19 +27,25 @@ window.SUDOKU_REWARD_CONFIG = {
  * @returns {{ earnedCoins: number, lpAward: number }}
  */
 window.enviarRecompensaSudoku = function (data) {
+  if (data && data.noReward) {
+    return { earnedCoins: 0, lpAward: 0 };
+  }
   const cfg = window.SUDOKU_REWARD_CONFIG;
   const score = Number(data.score) || 81;
   const durationMs = Number(data.durationMs) || 180000;
   const gridSize = Number(data.gridSize) || 9;
+  const win = data.win !== undefined ? Boolean(data.win) : true;
   const minutes = Math.min(durationMs / 60000, 30);
 
-  // 1. Cálculo de monedas
+  // 1. Cálculo de monedas (en 1v1 quien termina 2° recibe premio reducido de participación)
   const baseCoins = cfg.coinBaseMap[gridSize] || 10;
   const timeBonusCoins = Math.min(cfg.MAX_TIME_BONUS_COINS, Math.round(minutes * cfg.TIME_BONUS_FACTOR));
-  const earnedCoins = baseCoins + timeBonusCoins;
+  const rawCoins = baseCoins + timeBonusCoins;
+  const earnedCoins = win ? rawCoins : Math.max(3, Math.round(rawCoins * 0.45));
 
   // 2. Cálculo de LP
-  const lpAward = cfg.calcLp(gridSize);
+  const rawLp = cfg.calcLp(gridSize);
+  const lpAward = win ? rawLp : Math.max(8, Math.round(rawLp * 0.4));
 
   // 3. Enviar a GamesView -> Firebase
   try {
@@ -49,6 +55,7 @@ window.enviarRecompensaSudoku = function (data) {
         game: 'sudoku',
         coins: earnedCoins,
         score: score,
+        win: win,
         lpDelta: lpAward
       }, '*');
     }

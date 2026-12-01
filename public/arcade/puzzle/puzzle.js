@@ -84,6 +84,11 @@
     mix: () => [0, 1, 2, 3, 4, 5].forEach(i => tone(380 + i * 80, 0.09, 'triangle', 0.04, i * 0.04)),
     start: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.25, 'sine', 0.06, i * 0.08)),
     mile: () => { tone(880, 0.2, 'triangle', 0.06, 0.25); tone(1320, 0.35, 'sine', 0.06, 0.35); },
+    holdHands: () => {
+      tone(659, 0.26, 'sine', 0.055);
+      tone(987, 0.36, 'sine', 0.05, 0.08);
+      tone(1319, 0.44, 'triangle', 0.035, 0.16);
+    },
     pop: () => tone(300 + Math.random() * 500, 0.18, 'sine', 0.05, 0, 2.2),
     win: () => {
       [523, 659, 784, 1047, 1319, 1568, 2093].forEach((f, i) => tone(f, 0.7, 'sine', 0.08, i * 0.12));
@@ -310,6 +315,632 @@
   let refImg, fullImg, drag = null;
 
   /* ============================================================================
+     4B. MOTOR COOPERATIVO EN PAREJA (WEBSOCKET + PRNG DETERMINISTA)
+     ============================================================================ */
+  function mulberry32(seed) {
+    let a = (seed >>> 0) || 1;
+    return function () {
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const initParams = new URLSearchParams(window.location.search);
+  const COOP = {
+    enabled: initParams.get('coop') === '1',
+    joining: initParams.get('join') === '1',
+    forceNew: initParams.get('force') === '1',
+    roomId: initParams.get('room') || ('couple_' + (initParams.get('coupleId') || 'default')),
+    uid: initParams.get('auth') || ('u_' + Math.random().toString(36).slice(2, 7)),
+    name: initParams.get('name') || 'Jugador',
+    partnerName: initParams.get('partnerName') || 'Tu pareja',
+    ws: null,
+    pingTimer: null,
+    reconnectTimer: null,
+    closedByUser: false,
+    seat: 0,
+    players: [],
+    sessionMatchId: null,
+    pendingInitPayload: null,
+    lastDragSentAt: 0,
+    lastCursorSentAt: 0,
+    myCursor: null,
+    partnerCursor: null,
+    partnerCursorHideTimer: null,
+    holdingHands: false,
+    lastHoldChimeAt: 0,
+    holdHeartTimer: null,
+    partnerDraggedPieceId: null,
+    lastScores: null,
+    partnerLocks: {}
+  };
+
+  function getCoopWsUrl() {
+    try {
+      const rawBackend = initParams.get('backendUrl') || (
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+          ? 'http://localhost:8787'
+          : window.location.origin
+      );
+      const clean = rawBackend.replace(/\/+$/, '');
+      const wsBase = clean.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+      return `${wsBase}/api/puzzle/ws?room=${encodeURIComponent(COOP.roomId)}&uid=${encodeURIComponent(COOP.uid)}&name=${encodeURIComponent(COOP.name)}`;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function coopSend(payload) {
+    if (!COOP.enabled || !COOP.ws || COOP.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      COOP.ws.send(JSON.stringify(payload));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function updateCoopBadge() {
+    const badge = $('lpCoopBadge');
+    const txt = $('lpCoopTxt');
+    if (!badge || !txt) return;
+    if (!COOP.enabled) {
+      badge.hidden = true;
+      return;
+    }
+    badge.hidden = false;
+    const partner = (COOP.players || []).find(p => p.uid !== COOP.uid);
+    if (partner) {
+      badge.classList.add('online');
+      txt.textContent = `Con ${partner.name} · En vivo`;
+    } else if (COOP.ws && COOP.ws.readyState === WebSocket.OPEN) {
+      badge.classList.remove('online');
+      txt.textContent = `Esperando a ${COOP.partnerName}...`;
+    } else {
+      badge.classList.remove('online');
+      txt.textContent = 'Conectando sala...';
+    }
+  }
+
+  function stopHoldingHands() {
+    if (COOP.holdHeartTimer) {
+      clearInterval(COOP.holdHeartTimer);
+      COOP.holdHeartTimer = null;
+    }
+    COOP.holdingHands = false;
+    const tag = $('lpPartnerTag');
+    if (tag) tag.classList.remove('holding');
+  }
+
+  function hidePartnerTag(onlyIfPieceId = null, forceHideCursor = false) {
+    const tag = $('lpPartnerTag');
+    if (!tag) return;
+    if (onlyIfPieceId !== null && COOP.partnerDraggedPieceId !== onlyIfPieceId) return;
+    COOP.partnerDraggedPieceId = null;
+    tag.classList.remove('grabbing');
+    if (forceHideCursor || !COOP.partnerCursor || !COOP.partnerCursor.visible) {
+      stopHoldingHands();
+      tag.hidden = true;
+      if (forceHideCursor && COOP.partnerCursor) {
+        COOP.partnerCursor.visible = false;
+      }
+      return;
+    }
+    // Si soltó la pieza pero su cursor sigue visible, volver suavemente a la manito abierta
+    renderPartnerCursor();
+  }
+
+  function renderPartnerCursor() {
+    const tag = $('lpPartnerTag');
+    const nameEl = $('lpPartnerName');
+    if (!tag || !G || !G.L) return;
+    const pc = COOP.partnerCursor;
+    if (!pc || !pc.visible) {
+      stopHoldingHands();
+      tag.hidden = true;
+      return;
+    }
+
+    const stageW = G.L.W || el.stage.clientWidth || 640;
+    const stageH = G.L.stageH || el.stage.clientHeight || 360;
+
+    if (COOP.holdingHands && COOP.myCursor) {
+      const mx = (COOP.myCursor.x + pc.x) / 2;
+      const my = (COOP.myCursor.y + pc.y) / 2;
+      tag.classList.remove('grabbing');
+      tag.classList.add('holding');
+      if (nameEl) nameEl.textContent = '💕 Tomados de la mano';
+      tag.style.left = Math.max(48, Math.min(stageW - 48, mx)) + 'px';
+      tag.style.top = Math.max(30, Math.min(stageH - 26, my)) + 'px';
+      tag.hidden = false;
+      return;
+    }
+
+    tag.classList.remove('holding');
+    tag.classList.toggle('grabbing', Boolean(pc.grabbing || COOP.partnerDraggedPieceId !== null));
+    if (nameEl) {
+      nameEl.textContent = pc.name || COOP.partnerName;
+    } else {
+      tag.textContent = pc.name || COOP.partnerName;
+    }
+    tag.style.left = Math.max(32, Math.min(stageW - 32, pc.x)) + 'px';
+    tag.style.top = Math.max(24, Math.min(stageH - 22, pc.y)) + 'px';
+    tag.hidden = false;
+  }
+
+  function emitHoldHeartAt(stageX, stageY, count = 4) {
+    try {
+      const sr = el.stage.getBoundingClientRect();
+      burst(sr.left + stageX, sr.top + stageY, count, {
+        v: 2.2,
+        g: -0.025,
+        up: 1.4,
+        life: 52,
+        size: 10,
+        cols: ['#ff5ca8', '#ffb3c6', '#ffd166', '#ffffff'],
+        types: ['heart', 'heart', 'star']
+      });
+    } catch (_) {}
+  }
+
+  function evaluateHoldingHands() {
+    if (!COOP.enabled || !G || !G.L) return;
+    const my = COOP.myCursor;
+    const pc = COOP.partnerCursor;
+    const canHold = Boolean(
+      my &&
+      pc &&
+      pc.visible &&
+      !drag &&
+      !pc.grabbing &&
+      COOP.partnerDraggedPieceId === null
+    );
+
+    if (!canHold) {
+      if (COOP.holdingHands) {
+        stopHoldingHands();
+        renderPartnerCursor();
+      }
+      return;
+    }
+
+    const d = Math.hypot(my.x - pc.x, my.y - pc.y);
+    const enterRadius = 46;
+    const exitRadius = 68;
+
+    if (!COOP.holdingHands && d <= enterRadius) {
+      COOP.holdingHands = true;
+      const mx = (my.x + pc.x) / 2;
+      const myY = (my.y + pc.y) / 2;
+      emitHoldHeartAt(mx, myY, 10);
+      const now = performance.now();
+      if (now - COOP.lastHoldChimeAt > 3500) {
+        COOP.lastHoldChimeAt = now;
+        SFX.holdHands();
+      }
+      if (!COOP.holdHeartTimer) {
+        COOP.holdHeartTimer = setInterval(() => {
+          if (!COOP.holdingHands || !COOP.myCursor || !COOP.partnerCursor || !COOP.partnerCursor.visible) {
+            stopHoldingHands();
+            return;
+          }
+          const hx = (COOP.myCursor.x + COOP.partnerCursor.x) / 2;
+          const hy = (COOP.myCursor.y + COOP.partnerCursor.y) / 2;
+          emitHoldHeartAt(hx, hy, 2);
+        }, 420);
+      }
+      renderPartnerCursor();
+    } else if (COOP.holdingHands && d > exitRadius) {
+      stopHoldingHands();
+      renderPartnerCursor();
+    } else if (COOP.holdingHands) {
+      renderPartnerCursor();
+    }
+  }
+
+  function showPartnerTagAt(leftPx, topPx, name) {
+    if (!G || !G.L) return;
+    const cx = leftPx + G.L.boxW / 2;
+    const cy = topPx + G.L.boxH / 2;
+    COOP.partnerCursor = {
+      x: cx,
+      y: cy,
+      name: name || COOP.partnerName,
+      grabbing: true,
+      visible: true,
+      lastAt: Date.now()
+    };
+    stopHoldingHands();
+    renderPartnerCursor();
+  }
+
+  function clearPartnerLockVisual(pieceId, returnToSlot = true) {
+    delete COOP.partnerLocks[pieceId];
+    hidePartnerTag(pieceId);
+    if (!G) return;
+    const p = G.pieces.find(q => q.id === pieceId);
+    if (p) {
+      p.el.classList.remove('partner-drag');
+      if (returnToSlot && !p.placed) {
+        put(p, true);
+      }
+    }
+  }
+
+  function getShareablePhotoUrl() {
+    if (externalPhotoUrl && (/^https?:\/\//i.test(externalPhotoUrl) || externalPhotoUrl.startsWith('/'))) {
+      return externalPhotoUrl;
+    }
+    try {
+      const src = el.prev;
+      if (!src || !src.naturalWidth) return externalPhotoUrl || url || '';
+      const maxDim = 960;
+      const scale = Math.min(1, maxDim / Math.max(src.naturalWidth, src.naturalHeight));
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(src.naturalWidth * scale));
+      cv.height = Math.max(1, Math.round(src.naturalHeight * scale));
+      cv.getContext('2d').drawImage(src, 0, 0, cv.width, cv.height);
+      return cv.toDataURL('image/jpeg', 0.78);
+    } catch (_) {
+      return externalPhotoUrl || url || '';
+    }
+  }
+
+  function syncExistingBoardWithSession(session, locks) {
+    if (!G || !session) return;
+    const placedSet = new Set(session.placedIds || []);
+    G.pieces.forEach(p => {
+      if (placedSet.has(p.id) && !p.placed) {
+        p.placed = true;
+        p.el.classList.remove('drag', 'partner-drag');
+        p.el.classList.add('locked');
+        put(p, true);
+      }
+    });
+    if (typeof session.helpsLeft === 'number') {
+      G.help = session.helpsLeft;
+      updateHelp();
+    }
+    COOP.partnerLocks = {};
+    Object.entries(locks || {}).forEach(([pidStr, lock]) => {
+      const pid = Number(pidStr);
+      if (lock && lock.uid !== COOP.uid) {
+        COOP.partnerLocks[pid] = lock;
+        const p = G.pieces.find(q => q.id === pid);
+        if (p && !p.placed) p.el.classList.add('partner-drag');
+      }
+    });
+    if (session.scores) COOP.lastScores = session.scores;
+    updateUI();
+    if ((session.done || G.pieces.every(q => q.placed)) && !G.done) {
+      complete(session.scores);
+    }
+  }
+
+  function applyRemoteCoopSession(session, locks) {
+    if (!session || !session.photoUrl) return;
+    if (G && COOP.sessionMatchId && COOP.sessionMatchId === session.matchId) {
+      syncExistingBoardWithSession(session, locks);
+      return;
+    }
+
+    COOP.sessionMatchId = session.matchId;
+    COOP.lastScores = session.scores || null;
+    level = session.level || 60;
+    crop = session.crop || { x: 0, y: 0, w: 1, h: 1 };
+
+    document.querySelectorAll('.lp-lv').forEach(x => {
+      const isMatch = +x.dataset.n === level;
+      x.classList.toggle('sel', isMatch);
+      x.setAttribute('aria-checked', isMatch);
+    });
+
+    loadExternalImage(session.photoUrl, false, () => {
+      if (url && el.prev.naturalWidth) {
+        SFX.start();
+        startGame({
+          seed: session.seed,
+          ranks: session.ranks,
+          placedIds: session.placedIds || [],
+          helpsLeft: session.helpsLeft,
+          startedAt: session.startedAt,
+          locks: locks || {},
+          scores: session.scores || null,
+          fromRemote: true
+        });
+      }
+    });
+  }
+
+  function handleCoopMessage(msg) {
+    if (!msg || !msg.t) return;
+
+    if (msg.t === 'pong') return;
+
+    if (msg.t === 'room_full') {
+      toast(msg.message || 'La sala cooperativa ya está completa.');
+      COOP.closedByUser = true;
+      return;
+    }
+
+    if (msg.t === 'welcome') {
+      COOP.seat = msg.seat || 0;
+      COOP.players = msg.players || [];
+      updateCoopBadge();
+
+      // Si estamos entrando a unirnos o ya hay una partida activa sin forceNew, sincronizar la sesión existente
+      if (msg.session && !msg.session.done && (!COOP.forceNew || COOP.joining)) {
+        COOP.pendingInitPayload = null;
+        applyRemoteCoopSession(msg.session, msg.locks);
+        return;
+      }
+
+      if (COOP.joining && (!msg.session || msg.session.done)) {
+        toast('Esperando a que tu pareja inicie el rompecabezas...');
+        return;
+      }
+
+      if (COOP.pendingInitPayload) {
+        const payload = COOP.pendingInitPayload;
+        COOP.pendingInitPayload = null;
+        coopSend(payload);
+      }
+      return;
+    }
+
+    if (msg.t === 'player_joined') {
+      COOP.players = msg.players || COOP.players;
+      updateCoopBadge();
+      if (msg.uid !== COOP.uid) {
+        SFX.ready();
+        toast(`💕 ${msg.name || COOP.partnerName} se unió a armar contigo`);
+      }
+      return;
+    }
+
+    if (msg.t === 'player_left') {
+      COOP.players = msg.players || [];
+      updateCoopBadge();
+      // Liberar cualquier bloqueo visual del jugador que salió
+      Object.entries({ ...COOP.partnerLocks }).forEach(([pidStr, lock]) => {
+        if (lock.uid === msg.uid) clearPartnerLockVisual(Number(pidStr), true);
+      });
+      if (msg.uid !== COOP.uid) {
+        hidePartnerTag(null, true);
+        toast(`${msg.name || COOP.partnerName} salió de la sala`);
+      }
+      return;
+    }
+
+    if (msg.t === 'room_state' && msg.session) {
+      if (msg.players) {
+        COOP.players = msg.players;
+        updateCoopBadge();
+      }
+      if (COOP.sessionMatchId !== msg.session.matchId) {
+        COOP.forceNew = false;
+        applyRemoteCoopSession(msg.session, msg.locks);
+      } else {
+        syncExistingBoardWithSession(msg.session, msg.locks);
+      }
+      return;
+    }
+
+    if (msg.t === 'piece_locked') {
+      if (msg.uid === COOP.uid) return;
+      COOP.partnerLocks[msg.pieceId] = { uid: msg.uid, seat: msg.seat, name: msg.name };
+      if (drag && drag.p && drag.p.id === msg.pieceId) {
+        const droppedP = drag.p;
+        cancelAnimationFrame(drag.raf);
+        drag = null;
+        droppedP.el.classList.remove('drag');
+        [...el.board.children].forEach(c => c.classList.remove('hot'));
+      }
+      if (G) {
+        const p = G.pieces.find(q => q.id === msg.pieceId);
+        if (p && !p.placed) {
+          p.el.classList.remove('anim');
+          p.el.classList.add('partner-drag');
+          COOP.partnerDraggedPieceId = p.id;
+          const curLeft = parseFloat(p.el.style.left) || 0;
+          const curTop = parseFloat(p.el.style.top) || 0;
+          showPartnerTagAt(curLeft, curTop, msg.name);
+        }
+      }
+      return;
+    }
+
+    if (msg.t === 'grab_denied') {
+      if (drag && drag.p && drag.p.id === msg.pieceId) {
+        const p = drag.p;
+        cancelAnimationFrame(drag.raf);
+        drag = null;
+        p.el.classList.remove('drag');
+        document.body.classList.remove('lp-dragging');
+        el.stage.classList.remove('lp-dragging');
+        [...el.board.children].forEach(c => c.classList.remove('hot'));
+        put(p, true);
+        SFX.wrong();
+        toast(`💕 ${msg.byName || COOP.partnerName} tomó esa pieza primero`);
+      }
+      return;
+    }
+
+    if (msg.t === 'piece_drag') {
+      if (msg.uid === COOP.uid || !G || !G.L) return;
+      const p = G.pieces.find(q => q.id === msg.pieceId);
+      if (!p || p.placed) return;
+      p.el.classList.remove('anim');
+      p.el.classList.add('partner-drag');
+      const bw = COLS * G.L.cw;
+      const bh = ROWS * G.L.ch;
+      const rawLeft = G.L.bx + msg.rx * bw - G.L.boxW / 2;
+      const rawTop = G.L.by + msg.ry * bh - G.L.boxH / 2;
+      const maxX = Math.max(2, (G.L.W || el.stage.clientWidth || 640) - G.L.boxW - 2);
+      const maxY = Math.max(2, (G.L.stageH || el.stage.clientHeight || 360) - G.L.boxH - 2);
+      const clampedX = Math.max(2, Math.min(maxX, rawLeft));
+      const clampedY = Math.max(2, Math.min(maxY, rawTop));
+      p.el.style.left = clampedX + 'px';
+      p.el.style.top = clampedY + 'px';
+      COOP.partnerDraggedPieceId = p.id;
+      showPartnerTagAt(clampedX, clampedY, msg.name);
+      return;
+    }
+
+    if (msg.t === 'piece_released') {
+      if (msg.uid !== COOP.uid) {
+        clearPartnerLockVisual(msg.pieceId, true);
+      }
+      return;
+    }
+
+    if (msg.t === 'piece_placed') {
+      clearPartnerLockVisual(msg.pieceId, false);
+      if (msg.scores) COOP.lastScores = msg.scores;
+      if (!G) return;
+      if (typeof msg.helpsLeft === 'number') {
+        G.help = msg.helpsLeft;
+        updateHelp();
+      }
+      const p = G.pieces.find(q => q.id === msg.pieceId);
+      if (p && !p.placed) {
+        if (drag && drag.p && drag.p.id === p.id) {
+          cancelAnimationFrame(drag.raf);
+          drag = null;
+          p.el.classList.remove('drag');
+          document.body.classList.remove('lp-dragging');
+          el.stage.classList.remove('lp-dragging');
+          [...el.board.children].forEach(c => c.classList.remove('hot'));
+        }
+        p.placed = true;
+        p.el.classList.remove('partner-drag', 'drag');
+        p.el.classList.add('locked');
+        put(p, true);
+        updateUI();
+        snapFx(p, true, msg.byName);
+      }
+      if ((msg.done || G.pieces.every(q => q.placed)) && !G.done) {
+        complete(msg.scores);
+      }
+      return;
+    }
+
+    if (msg.t === 'mix_pieces') {
+      if (!G || G.done || !Array.isArray(msg.ranks)) return;
+      SFX.mix();
+      G.pieces.forEach(p => {
+        if (!p.placed && !COOP.partnerLocks[p.id] && (!drag || drag.p.id !== p.id)) {
+          if (typeof msg.ranks[p.id] === 'number') {
+            p.rank = msg.ranks[p.id];
+            put(p, true);
+          }
+        }
+      });
+      toast(`💕 ${msg.byName || COOP.partnerName} mezcló las piezas`);
+      return;
+    }
+
+    if (msg.t === 'partner_cursor') {
+      if (msg.uid === COOP.uid || !G || !G.L) return;
+      if (msg.hide) {
+        clearTimeout(COOP.partnerCursorHideTimer);
+        if (COOP.partnerDraggedPieceId === null) {
+          hidePartnerTag(null, true);
+        }
+        return;
+      }
+      const bw = Math.max(1, COLS * G.L.cw);
+      const bh = Math.max(1, ROWS * G.L.ch);
+      const stageW = G.L.W || el.stage.clientWidth || 640;
+      const stageH = G.L.stageH || el.stage.clientHeight || 360;
+      const px = Math.max(12, Math.min(stageW - 12, G.L.bx + msg.rx * bw));
+      const py = Math.max(12, Math.min(stageH - 12, G.L.by + msg.ry * bh));
+
+      COOP.partnerCursor = {
+        x: px,
+        y: py,
+        name: msg.name || COOP.partnerName,
+        grabbing: Boolean(msg.grabbing || COOP.partnerDraggedPieceId !== null),
+        visible: true,
+        lastAt: Date.now()
+      };
+
+      clearTimeout(COOP.partnerCursorHideTimer);
+      COOP.partnerCursorHideTimer = setTimeout(() => {
+        if (COOP.partnerDraggedPieceId === null && !COOP.holdingHands) {
+          hidePartnerTag(null, true);
+        }
+      }, 9000);
+
+      if (COOP.partnerDraggedPieceId === null) {
+        renderPartnerCursor();
+        evaluateHoldingHands();
+      }
+    }
+  }
+
+  function connectCoopSocket() {
+    if (!COOP.enabled || COOP.closedByUser) return;
+    const wsUrl = getCoopWsUrl();
+    if (!wsUrl) return;
+
+    if (COOP.ws && (COOP.ws.readyState === WebSocket.OPEN || COOP.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
+    updateCoopBadge();
+    try {
+      const ws = new WebSocket(wsUrl);
+      COOP.ws = ws;
+
+      ws.onopen = () => {
+        updateCoopBadge();
+        clearInterval(COOP.pingTimer);
+        COOP.pingTimer = setInterval(() => {
+          coopSend({ t: 'ping' });
+        }, 20000);
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          handleCoopMessage(msg);
+        } catch (_) {}
+      };
+
+      ws.onclose = () => {
+        clearInterval(COOP.pingTimer);
+        clearTimeout(COOP.partnerCursorHideTimer);
+        stopHoldingHands();
+        COOP.ws = null;
+        updateCoopBadge();
+        if (!COOP.closedByUser && COOP.enabled) {
+          clearTimeout(COOP.reconnectTimer);
+          COOP.reconnectTimer = setTimeout(connectCoopSocket, 2500);
+        }
+      };
+
+      ws.onerror = () => {
+        try { ws.close(); } catch (_) {}
+      };
+    } catch (_) {}
+  }
+
+  function disconnectCoopSocket() {
+    COOP.closedByUser = true;
+    clearInterval(COOP.pingTimer);
+    clearTimeout(COOP.reconnectTimer);
+    clearTimeout(COOP.partnerCursorHideTimer);
+    stopHoldingHands();
+    if (COOP.ws) {
+      try { COOP.ws.close(1000, 'USER_EXIT'); } catch (_) {}
+      COOP.ws = null;
+    }
+  }
+
+  /* ============================================================================
      5. CARGA Y RECORTE DE IMÁGENES
      ============================================================================ */
   const revoke = () => { url = null; };
@@ -396,20 +1027,33 @@
     }
   }
 
-  function loadExternalImage(photoUrl, autoStart = true) {
+  function loadExternalImage(photoUrl, autoStart = true, onReadyCallback = null) {
     if (!photoUrl) return;
     externalPhotoUrl = photoUrl;
     el.err.textContent = '';
     el.create.disabled = true;
 
     const onLoadedSuccess = () => {
+      try {
+        console.log('[Puzzle] Imagen cargada:', {
+          width: el.prev.naturalWidth,
+          height: el.prev.naturalHeight,
+          originalRequested: !/\.thumb\.webp(\?|$)/i.test(externalPhotoUrl || '')
+        });
+      } catch (_) {}
       SFX.ready();
       el.host.hidden = false;
       el.hint.hidden = true;
       el.fit.hidden = false;
-      setMode('whole');
+      if (!onReadyCallback) {
+        setMode('whole');
+      }
       el.create.disabled = false;
       checkRandomBtn();
+      if (typeof onReadyCallback === 'function') {
+        onReadyCallback();
+        return;
+      }
       if (autoStart) {
         setTimeout(() => {
           if (url && el.prev.naturalWidth) {
@@ -432,22 +1076,41 @@
     }
 
     el.prev.crossOrigin = 'anonymous';
-    const isR2OrRemote = /^https?:\/\//i.test(photoUrl) && (photoUrl.includes('r2.cloudflarestorage.com') || photoUrl.includes('Produccion/users/'));
-    const primaryFetchUrl = isR2OrRemote ? (getBackendProxyUrl(photoUrl) || photoUrl) : photoUrl;
+    const isR2OrRemote = /^https?:\/\//i.test(photoUrl) && (photoUrl.includes('r2.cloudflarestorage.com') || photoUrl.includes('Produccion/users/') || (photoUrl.includes('users/') && photoUrl.includes('/gallery/')));
+    // Si por caché o historial llegó una miniatura .thumb.webp de R2, intentar primero el archivo ORIGINAL en HD vía proxy
+    let upgradedOriginalUrl = photoUrl;
+    if (isR2OrRemote && /\.thumb\.webp(\?|$)/i.test(photoUrl)) {
+      upgradedOriginalUrl = photoUrl.replace(/\.thumb\.webp(\?|$)/i, '$1');
+    }
+    const fetchCandidates = [];
+    if (isR2OrRemote) {
+      if (upgradedOriginalUrl !== photoUrl) {
+        const upProxy = getBackendProxyUrl(upgradedOriginalUrl);
+        if (upProxy) fetchCandidates.push(upProxy);
+      }
+      const mainProxy = getBackendProxyUrl(photoUrl);
+      if (mainProxy) fetchCandidates.push(mainProxy);
+      fetchCandidates.push(photoUrl);
+    } else {
+      fetchCandidates.push(photoUrl);
+      const fallbackProxy = getBackendProxyUrl(photoUrl);
+      if (fallbackProxy) fetchCandidates.push(fallbackProxy);
+    }
 
-    fetch(primaryFetchUrl)
-      .then(res => {
-        if (!res.ok) throw new Error('Fetch status ' + res.status);
-        return res.blob();
-      })
-      .catch(() => {
-        const fallbackUrl = primaryFetchUrl !== photoUrl ? photoUrl : getBackendProxyUrl(photoUrl);
-        if (!fallbackUrl) throw new Error('No fallback');
-        return fetch(fallbackUrl, { cache: 'reload' }).then(r => {
-          if (!r.ok) throw new Error('Fallback status ' + r.status);
-          return r.blob();
-        });
-      })
+    const fetchFirstValidBlob = async (urls) => {
+      for (let i = 0; i < urls.length; i++) {
+        try {
+          const r = await fetch(urls[i], i > 0 ? { cache: 'reload' } : undefined);
+          if (r.ok) {
+            const b = await r.blob();
+            if (b && b.size > 0) return b;
+          }
+        } catch (_) {}
+      }
+      throw new Error('All fetch candidates failed');
+    };
+
+    fetchFirstValidBlob(fetchCandidates)
       .then(blob => {
         revoke();
         url = URL.createObjectURL(blob);
@@ -545,6 +1208,7 @@
   };
 
   $('lpChange').onclick = () => {
+    disconnectCoopSocket();
     try {
       if (window.parent && window.parent !== window) {
         stopTimer();
@@ -554,7 +1218,12 @@
     } catch (_) {}
     backToIntro();
   };
-  window.addEventListener('pagehide', revoke);
+  const onUnloadCleanup = () => {
+    disconnectCoopSocket();
+    revoke();
+  };
+  window.addEventListener('pagehide', onUnloadCleanup);
+  window.addEventListener('beforeunload', onUnloadCleanup);
 
   function backToIntro() {
     stopTimer();
@@ -610,26 +1279,83 @@
     );
   }
 
-  function cutPieces(img) {
+  // Reescalado progresivo por mitades para evitar borrosidad al reducir fotos grandes en Canvas 2D
+  function drawImageCrisp(img, sx, sy, sw, sh, dstW, dstH) {
+    let curW = sw;
+    let curH = sh;
+    let srcCanvas = document.createElement('canvas');
+    srcCanvas.width = curW;
+    srcCanvas.height = curH;
+    let sctx = srcCanvas.getContext('2d');
+    sctx.imageSmoothingEnabled = true;
+    sctx.imageSmoothingQuality = 'high';
+    sctx.drawImage(img, sx, sy, sw, sh, 0, 0, curW, curH);
+
+    // Reducir por pasos de ~50% cuando el origen es mucho mayor al tamaño real en pantalla (calidad Lanczos)
+    while (curW > dstW * 1.85 || curH > dstH * 1.85) {
+      const nextW = Math.max(dstW, Math.round(curW * 0.5));
+      const nextH = Math.max(dstH, Math.round(curH * 0.5));
+      const step = document.createElement('canvas');
+      step.width = nextW;
+      step.height = nextH;
+      const stCtx = step.getContext('2d');
+      stCtx.imageSmoothingEnabled = true;
+      stCtx.imageSmoothingQuality = 'high';
+      stCtx.drawImage(srcCanvas, 0, 0, curW, curH, 0, 0, nextW, nextH);
+      srcCanvas = step;
+      curW = nextW;
+      curH = nextH;
+    }
+
+    const out = document.createElement('canvas');
+    out.width = dstW;
+    out.height = dstH;
+    const octx = out.getContext('2d');
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
+    octx.drawImage(srcCanvas, 0, 0, curW, curH, 0, 0, dstW, dstH);
+    return out;
+  }
+
+  function cutPieces(img, seed) {
+    const prng = mulberry32(seed || ((Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0));
+    const seededRnd = () => (prng() < 0.5 ? -1 : 1);
+
     const nw = img.naturalWidth, nh = img.naturalHeight;
     const sx = Math.round(crop.x * nw), sy = Math.round(crop.y * nh);
     const sw = Math.max(1, Math.round(crop.w * nw)), sh = Math.max(1, Math.round(crop.h * nh));
     N = level;
     [COLS, ROWS] = pickGrid(sw / sh);
 
-    const s = Math.min(1, 1600 / Math.max(sw, sh));
-    const cwS = Math.round(sw * s / COLS), chS = Math.round(sh * s / ROWS);
-    const work = document.createElement('canvas');
-    work.width = cwS * COLS;
-    work.height = chS * ROWS;
-    work.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, work.width, work.height);
+    // Calcular resolución nativa exacta para el dispositivo (1:1 con píxeles físicos + margen para hover/drag)
+    // Evita tanto el desenfoque por escalar hacia abajo >2x en GPU como bordes pixelados en pantallas Retina/HiDPI
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2.5);
+    const isDesktop = window.innerWidth >= 1025 && window.innerHeight >= 561;
+    const estW = el.stage.clientWidth || (window.innerWidth - (isDesktop ? 48 : 24)) || 960;
+    const estAvailH = isDesktop ? Math.min(Math.max(320, window.innerHeight - 90), 800) : Math.max(240, window.innerHeight - 60);
+    const estMaxBW = Math.min(Math.floor(estW * (isDesktop ? 0.50 : 0.54)), isDesktop ? 760 : 920);
+    const estMaxBH = Math.floor(estAvailH - (isDesktop ? 28 : 14));
+    const estMaxCell = isDesktop ? 74 : 105;
+    const cellAspect = (sw / COLS) / (sh / ROWS);
+    const estCW = Math.max(24, Math.min(estMaxCell, estMaxBW / COLS, (estMaxBH / ROWS) * cellAspect));
+    const estCH = Math.max(24, estCW / cellAspect);
+
+    // Tamaño objetivo del tablero en píxeles reales de canvas (ajustado a DPR con margen 1.15x para zoom al arrastrar)
+    const desiredBoardW = Math.round(estCW * COLS * dpr * 1.15);
+    const desiredBoardH = Math.round(estCH * ROWS * dpr * 1.15);
+    const maxAllowedLong = 2048;
+    const clampScale = Math.min(1, maxAllowedLong / Math.max(desiredBoardW, desiredBoardH));
+    const cwS = Math.max(28, Math.round((desiredBoardW * clampScale) / COLS));
+    const chS = Math.max(28, Math.round((desiredBoardH * clampScale) / ROWS));
+
+    const work = drawImageCrisp(img, sx, sy, sw, sh, cwS * COLS, chS * ROWS);
 
     const u = Math.min(cwS, chS), m = Math.ceil(0.3 * u) + 2;
     const pw = cwS + 2 * m, ph = chS + 2 * m;
     const Hs = [], Vs = [];
     for (let r = 0; r < ROWS; r++) {
       Hs[r] = []; Vs[r] = [];
-      for (let c = 0; c < COLS; c++) { Hs[r][c] = rnd(); Vs[r][c] = rnd(); }
+      for (let c = 0; c < COLS; c++) { Hs[r][c] = seededRnd(); Vs[r][c] = seededRnd(); }
     }
 
     const pieces = [];
@@ -644,6 +1370,8 @@
         cv.width = pw;
         cv.height = ph;
         const ctx = cv.getContext('2d');
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.beginPath();
         ctx.moveTo(m, m);
         edge(ctx, m, m, m + cwS, m, top, u);
@@ -655,8 +1383,8 @@
         ctx.clip();
         ctx.drawImage(work, c * cwS - m, r * chS - m, pw, ph, 0, 0, pw, ph);
         ctx.restore();
-        ctx.lineWidth = 1.2;
-        ctx.strokeStyle = 'rgba(255,255,255,.4)';
+        ctx.lineWidth = Math.max(1, dpr * 0.65);
+        ctx.strokeStyle = 'rgba(255,255,255,0.42)';
         ctx.stroke();
 
         cv.className = 'lp-piece';
@@ -667,9 +1395,10 @@
     return { pieces, cwS, chS, m, pw, ph, work };
   }
 
-  const shuffle = a => {
+  const shuffle = (a, prng) => {
+    const nextR = prng || Math.random;
     for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(nextR() * (i + 1));
       [a[i], a[j]] = [a[j], a[i]];
     }
     return a;
@@ -678,14 +1407,22 @@
   /* ============================================================================
      7. INICIO Y DISTRIBUCIÓN DEL TABLERO
      ============================================================================ */
-  function startGame() {
+  function startGame(opts = {}) {
     el.intro.hidden = true;
     el.game.hidden = false;
     el.done.hidden = true;
+    const doneCoopEl = $('lpDoneCoop');
+    if (doneCoopEl) doneCoopEl.hidden = true;
     el.board.innerHTML = '';
     el.stage.querySelectorAll('.lp-piece').forEach(n => n.remove());
+    hidePartnerTag();
+    COOP.partnerLocks = {};
 
-    const cut = cutPieces(el.prev), pieces = cut.pieces;
+    const activeSeed = Number.isFinite(Number(opts.seed))
+      ? (Number(opts.seed) >>> 0)
+      : ((Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0);
+
+    const cut = cutPieces(el.prev, activeSeed), pieces = cut.pieces;
     el.board.style.gridTemplateColumns = 'repeat(' + COLS + ',1fr)';
     el.board.style.gridTemplateRows = 'repeat(' + ROWS + ',1fr)';
     for (let i = 0; i < N; i++) {
@@ -715,6 +1452,7 @@
 
     G = {
       pieces,
+      seed: activeSeed,
       cwS: cut.cwS,
       chS: cut.chS,
       m: cut.m,
@@ -722,7 +1460,7 @@
       ph: cut.ph,
       ratio: (cut.cwS * COLS) / (cut.chS * ROWS),
       L: null,
-      t0: Date.now(),
+      t0: opts.startedAt || Date.now(),
       timer: null,
       done: false
     };
@@ -735,20 +1473,69 @@
       p.el.addEventListener('lostpointercapture', up);
     });
 
-    newDistribution();
+    newDistribution(activeSeed, opts.ranks);
+
+    // Aplicar piezas ya colocadas y ayudas si entramos a una sala cooperativa en progreso
+    if (Array.isArray(opts.placedIds) && opts.placedIds.length > 0) {
+      const placedSet = new Set(opts.placedIds);
+      G.pieces.forEach(p => {
+        if (placedSet.has(p.id)) {
+          p.placed = true;
+          p.el.classList.add('locked');
+        }
+      });
+    }
+    if (typeof opts.helpsLeft === 'number') {
+      G.help = opts.helpsLeft;
+      updateHelp();
+    }
+    if (opts.locks) {
+      Object.entries(opts.locks).forEach(([pidStr, lock]) => {
+        const pid = Number(pidStr);
+        if (lock && lock.uid !== COOP.uid) {
+          COOP.partnerLocks[pid] = lock;
+          const p = G.pieces.find(q => q.id === pid);
+          if (p && !p.placed) p.el.classList.add('partner-drag');
+        }
+      });
+    }
+
     layout(false);
-    startTimer();
+    startTimer(opts.startedAt);
     updateUI();
-    emit('start', { pieces: N, cols: COLS, rows: ROWS, cropped: crop.w < 1 || crop.h < 1 });
+    emit('start', { pieces: N, cols: COLS, rows: ROWS, cropped: crop.w < 1 || crop.h < 1, coop: COOP.enabled });
+
+    // Si estamos en modo cooperativo y somos el anfitrión que crea/reinicia la partida, anunciar al servidor
+    if (COOP.enabled && !opts.fromRemote) {
+      const initPayload = {
+        t: 'init_room',
+        force: Boolean(COOP.forceNew || opts.forceReset),
+        photoUrl: getShareablePhotoUrl(),
+        crop: { ...crop },
+        level: N,
+        seed: activeSeed,
+        ranks: G.pieces.map(p => p.rank)
+      };
+      if (!coopSend(initPayload)) {
+        COOP.pendingInitPayload = initPayload;
+        connectCoopSocket();
+      }
+      COOP.forceNew = false;
+    } else if (COOP.enabled) {
+      updateCoopBadge();
+    }
   }
 
-  function newDistribution() {
-    const ranks = shuffle([...Array(N).keys()]);
+  function newDistribution(seed, presetRanks) {
+    const prng = mulberry32((seed || Date.now()) ^ 0x9e3779b9);
+    const ranks = (Array.isArray(presetRanks) && presetRanks.length === N)
+      ? presetRanks
+      : shuffle([...Array(N).keys()], prng);
     G.pieces.forEach((p, i) => {
       p.placed = false;
       p.rank = ranks[i];
-      jitter(p);
-      p.el.classList.remove('locked');
+      jitter(p, prng);
+      p.el.classList.remove('locked', 'partner-drag', 'drag');
     });
     fullImg.classList.remove('on');
     el.board.classList.remove('win');
@@ -762,9 +1549,10 @@
     updateHelp();
   }
 
-  const jitter = p => {
-    p.jx = (Math.random() - 0.5) * 0.2;
-    p.jy = (Math.random() - 0.5) * 0.2;
+  const jitter = (p, prng) => {
+    const r = prng || Math.random;
+    p.jx = (r() - 0.5) * 0.2;
+    p.jy = (r() - 0.5) * 0.2;
   };
 
   /* ============================================================================
@@ -928,8 +1716,8 @@
       clearTimeout(p.to);
       p.to = setTimeout(() => p.el.classList.remove('anim'), 450);
     }
-    p.el.style.left = t.x + 'px';
-    p.el.style.top = t.y + 'px';
+    p.el.style.left = (p.placed ? t.x : Math.round(t.x)) + 'px';
+    p.el.style.top = (p.placed ? t.y : Math.round(t.y)) + 'px';
   }
 
   let rt;
@@ -961,6 +1749,11 @@
 
   el.stage.addEventListener('pointerdown', e => {
     if (!G || G.done) return;
+    if (COOP.enabled && G.L) {
+      const sr = el.stage.getBoundingClientRect();
+      COOP.myCursor = { x: e.clientX - sr.left, y: e.clientY - sr.top };
+      evaluateHoldingHands();
+    }
     if (drag) {
       if (performance.now() - drag.last > 1500) up({ pointerId: drag.id });
       else return;
@@ -978,7 +1771,42 @@
 
   window.addEventListener('blur', () => { if (drag) up({ pointerId: drag.id }); });
 
+  // Seguimiento en vivo del mouse/dedo propio para compartir la manito con la pareja y detectar "darse la mano"
+  el.stage.addEventListener('pointermove', e => {
+    if (!COOP.enabled || !G || !G.L) return;
+    const sr = el.stage.getBoundingClientRect();
+    const x = e.clientX - sr.left;
+    const y = e.clientY - sr.top;
+    COOP.myCursor = { x, y };
+    evaluateHoldingHands();
+
+    const now = performance.now();
+    if (now - COOP.lastCursorSentAt >= 50) {
+      COOP.lastCursorSentAt = now;
+      const bw = Math.max(1, COLS * G.L.cw);
+      const bh = Math.max(1, ROWS * G.L.ch);
+      const rx = (x - G.L.bx) / bw;
+      const ry = (y - G.L.by) / bh;
+      coopSend({ t: 'cursor', rx, ry, grabbing: Boolean(drag) });
+    }
+  });
+
+  el.stage.addEventListener('pointerleave', () => {
+    if (!COOP.enabled) return;
+    COOP.myCursor = null;
+    if (COOP.holdingHands) {
+      stopHoldingHands();
+      renderPartnerCursor();
+    }
+    coopSend({ t: 'cursor', hide: true });
+  });
+
   function down(e, p) {
+    if (COOP.enabled && COOP.partnerLocks[p.id]) {
+      SFX.wrong();
+      toast(`💕 ${COOP.partnerLocks[p.id].name || COOP.partnerName} está moviendo esa pieza`);
+      return;
+    }
     e.preventDefault();
     p.el.setPointerCapture(e.pointerId);
     SFX.pick();
@@ -996,6 +1824,11 @@
     clearTimeout(p.to);
     p.el.classList.remove('anim');
     p.el.classList.add('drag');
+    document.body.classList.add('lp-dragging');
+    el.stage.classList.add('lp-dragging');
+    if (COOP.enabled) {
+      coopSend({ t: 'grab', pieceId: p.id });
+    }
   }
 
   const tol = () => Math.min(G.L.cw, G.L.ch) * 0.55;
@@ -1035,10 +1868,25 @@
 
   function reposition() {
     const s = el.stage.getBoundingClientRect(), p = drag.p;
-    p.el.style.left = (drag.cx - s.left - drag.ox) + 'px';
-    p.el.style.top = (drag.cy - s.top - drag.oy) + 'px';
+    const leftPx = drag.cx - s.left - drag.ox;
+    const topPx = drag.cy - s.top - drag.oy;
+    p.el.style.left = leftPx + 'px';
+    p.el.style.top = topPx + 'px';
     const n = nearestCell(p);
     [...el.board.children].forEach((c, i) => c.classList.toggle('hot', n.i === i && n.d < tol() && !isTaken(i)));
+
+    // Telemetría ligera de arrastre cooperativo en coordenadas normalizadas al tablero (PC + móvil)
+    if (COOP.enabled && G && G.L) {
+      const now = performance.now();
+      if (now - COOP.lastDragSentAt >= 45) {
+        COOP.lastDragSentAt = now;
+        const bw = Math.max(1, COLS * G.L.cw);
+        const bh = Math.max(1, ROWS * G.L.ch);
+        const rx = (leftPx + G.L.boxW / 2 - G.L.bx) / bw;
+        const ry = (topPx + G.L.boxH / 2 - G.L.by) / bh;
+        coopSend({ t: 'drag', pieceId: p.id, rx, ry });
+      }
+    }
   }
 
   function autoScroll() {
@@ -1061,6 +1909,8 @@
     cancelAnimationFrame(drag.raf);
     drag = null;
     p.el.classList.remove('drag');
+    document.body.classList.remove('lp-dragging');
+    el.stage.classList.remove('lp-dragging');
     [...el.board.children].forEach(c => c.classList.remove('hot'));
 
     if (dist(p, p.id) < tol()) {
@@ -1068,8 +1918,16 @@
       p.el.classList.add('locked');
       put(p, true);
       updateUI();
-      snapFx(p);
-      if (G.pieces.every(q => q.placed)) complete();
+      snapFx(p, false);
+      if (COOP.enabled) {
+        if (!COOP.lastScores) COOP.lastScores = {};
+        if (!COOP.lastScores[COOP.uid]) {
+          COOP.lastScores[COOP.uid] = { name: COOP.name, seat: COOP.seat, count: 0 };
+        }
+        COOP.lastScores[COOP.uid].count += 1;
+        coopSend({ t: 'place', pieceId: p.id, byHelp: false });
+      }
+      if (G.pieces.every(q => q.placed) && !G.done) complete(COOP.lastScores);
     } else {
       G.wrong++;
       SFX.wrong();
@@ -1078,6 +1936,9 @@
       p.el.classList.add('shake');
       setTimeout(() => p.el.classList.remove('shake'), 400);
       put(p, true);
+      if (COOP.enabled) {
+        coopSend({ t: 'release', pieceId: p.id });
+      }
     }
   }
 
@@ -1099,7 +1960,7 @@
 
   $('lpHelp').onclick = () => {
     if (!G || G.done || G.help <= 0 || G.helping || drag) return;
-    const free = G.pieces.filter(q => !q.placed);
+    const free = G.pieces.filter(q => !q.placed && !COOP.partnerLocks[q.id]);
     if (!free.length) return;
     const p = free[(Math.random() * free.length) | 0];
     G.help--;
@@ -1111,18 +1972,21 @@
     p.placed = true;
     p.el.style.zIndex = 1000;
     put(p, true);
+    if (COOP.enabled) {
+      coopSend({ t: 'place', pieceId: p.id, byHelp: true });
+    }
     setTimeout(() => {
       p.el.style.zIndex = '';
       p.el.classList.add('locked');
       updateUI();
-      snapFx(p);
+      snapFx(p, false);
       G.helping = false;
       updateHelp();
-      if (G.pieces.every(q => q.placed)) complete();
+      if (G.pieces.every(q => q.placed) && !G.done) complete(COOP.lastScores);
     }, 460);
   };
 
-  function snapFx(p) {
+  function snapFx(p, isRemote = false, partnerName = '') {
     SFX.snap();
     const sr = el.stage.getBoundingClientRect();
     const t = targetXY(p);
@@ -1145,12 +2009,17 @@
     });
 
     const k = G.pieces.filter(q => q.placed).length, M = {};
-    emit('piece_placed', { pieceId: p.id, placed: k, total: N, byHelp: G.helping });
+    emit('piece_placed', { pieceId: p.id, placed: k, total: N, byHelp: G.helping, isRemote });
     M[Math.round(N / 4)] = '¡Buen comienzo! 💗';
-    M[Math.round(N / 2)] = '¡Ya vas por la mitad! ✨';
-    M[Math.round(N * 0.75)] = '¡Casi lo logras! 💞';
+    M[Math.round(N / 2)] = '¡Ya van por la mitad! ✨';
+    M[Math.round(N * 0.75)] = '¡Casi lo logran! 💞';
     M[N - 1] = '¡Solo falta una pieza! 😍';
-    if (M[k] && k < N) { toast(M[k]); SFX.mile(); }
+    if (M[k] && k < N) {
+      toast(M[k]);
+      SFX.mile();
+    } else if (isRemote && partnerName && k < N) {
+      toast(`💕 ${partnerName} encajó una pieza`);
+    }
   }
 
   /* ============================================================================
@@ -1161,11 +2030,11 @@
     return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
   };
 
-  function startTimer() {
+  function startTimer(startedAtMs) {
     stopTimer();
-    G.t0 = Date.now();
-    el.time.textContent = '00:00';
-    G.timer = setInterval(() => el.time.textContent = fmt(Date.now() - G.t0), 1000);
+    G.t0 = Number.isFinite(Number(startedAtMs)) && startedAtMs > 0 ? Number(startedAtMs) : Date.now();
+    el.time.textContent = fmt(Math.max(0, Date.now() - G.t0));
+    G.timer = setInterval(() => el.time.textContent = fmt(Math.max(0, Date.now() - G.t0)), 1000);
   }
 
   function stopTimer() {
@@ -1178,8 +2047,10 @@
     el.fill.style.width = (k / N * 100) + '%';
   }
 
-  function complete() {
+  function complete(coopScores = null) {
+    if (G.done) return;
     G.done = true;
+    hidePartnerTag();
     updateHelp();
     stopTimer();
     emit('complete', {
@@ -1187,7 +2058,8 @@
       timeMs: Date.now() - G.t0,
       helpsUsed: HELPS[N] - G.help,
       wrongDrops: G.wrong,
-      mixes: G.mixes
+      mixes: G.mixes,
+      coop: COOP.enabled
     });
     refImg.classList.remove('on');
     SFX.win();
@@ -1202,11 +2074,26 @@
       portrait: portraitDataUrl
     }) : { earnedCoins: 5, lpAward: 15 };
 
-    toast(N >= 500 ? '¡Hiciste lo IMPOSIBLE!' : '¡Lo lograste! +' + earnedCoins + ' monedas');
+    toast(N >= 500 ? '¡Hicieron lo IMPOSIBLE!' : '¡Lo lograron! +' + earnedCoins + ' monedas');
 
     const sr = el.board.getBoundingClientRect();
     burst(sr.left + sr.width / 2, sr.top + sr.height / 2, 70, { v: 8, g: 0.1, life: 70, size: 9, types: ['star', 'heart', 'dot'] });
     ring(sr.left + sr.width / 2, sr.top + sr.height / 2, Math.max(sr.width, sr.height));
+
+    const finalScores = coopScores || COOP.lastScores;
+    const doneCoopEl = $('lpDoneCoop');
+    if (doneCoopEl) {
+      if (COOP.enabled && finalScores && Object.keys(finalScores).length > 0) {
+        const partsText = Object.values(finalScores)
+          .sort((a, b) => (b.count || 0) - (a.count || 0))
+          .map(s => `${s.name}: ${s.count} ${s.count === 1 ? 'pieza' : 'piezas'}`)
+          .join(' · ');
+        doneCoopEl.textContent = '💖 Armado en pareja · ' + partsText;
+        doneCoopEl.hidden = false;
+      } else {
+        doneCoopEl.hidden = true;
+      }
+    }
 
     setTimeout(() => {
       const f = $('lpFlash');
@@ -1240,6 +2127,11 @@
   }
 
   function restart() {
+    if (COOP.enabled && url && el.prev.naturalWidth) {
+      startGame({ forceReset: true });
+      SFX.mix();
+      return;
+    }
     newDistribution();
     layout(true);
     startTimer();
@@ -1256,7 +2148,7 @@
 
   $('lpMix').onclick = () => {
     if (!G || G.done) return;
-    const free = G.pieces.filter(p => !p.placed);
+    const free = G.pieces.filter(p => !p.placed && !COOP.partnerLocks[p.id]);
     const r = shuffle(free.map(p => p.rank));
     G.mixes++;
     SFX.mix();
@@ -1265,6 +2157,9 @@
       jitter(p);
       put(p, true);
     });
+    if (COOP.enabled) {
+      coopSend({ t: 'mix', ranks: G.pieces.map(p => p.rank) });
+    }
   };
 
   el.ref.onclick = () => {
@@ -1307,14 +2202,26 @@
         x.setAttribute('aria-checked', isMatch);
       });
     }
-    let initialImg = params.get('img') || sessionStorage.getItem('puzzle_random_photo');
-    if (initialImg === '__portrait__') {
-      initialImg = sessionStorage.getItem('puzzle_portrait_override') || sessionStorage.getItem('puzzle_random_photo');
-    }
-    if (initialImg) {
-      loadExternalImage(initialImg, true);
+
+    if (COOP.enabled && COOP.joining) {
+      el.intro.hidden = true;
+      el.game.hidden = false;
+      updateCoopBadge();
+      connectCoopSocket();
     } else {
-      checkRandomBtn();
+      if (COOP.enabled) {
+        updateCoopBadge();
+        connectCoopSocket();
+      }
+      let initialImg = params.get('img') || sessionStorage.getItem('puzzle_random_photo');
+      if (initialImg === '__portrait__') {
+        initialImg = sessionStorage.getItem('puzzle_portrait_override') || sessionStorage.getItem('puzzle_random_photo');
+      }
+      if (initialImg) {
+        loadExternalImage(initialImg, true);
+      } else {
+        checkRandomBtn();
+      }
     }
   } catch(e){}
 })();

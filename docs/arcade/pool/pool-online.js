@@ -18,6 +18,7 @@
   let finishFallbackTimer = null;
   let matchStarted = false;
   let roomOverflowIndex = 0;
+  let activeRoomId = '';
 
   function normalizeGameMode(subMode, mode) {
     if (subMode === '1v1' || subMode === '1v1_online' || (!subMode && mode === '1v1')) return '1v1_online';
@@ -688,6 +689,7 @@
 
     const actualSubMode = normalizeGameMode(subMode, mode);
     currentGameMode = actualSubMode;
+    activeRoomId = roomId || '';
     const coupleId = p.get('coupleId') || '';
     const wsUrl = `${wsProtocol}//${apiHost}/api/pool/ws?room=${encodeURIComponent(roomId)}&mode=${mode}&subMode=${encodeURIComponent(actualSubMode)}&uid=${encodeURIComponent(uid)}&name=${encodeURIComponent(myName)}&coupleSeat=${coupleSeat}&coupleId=${encodeURIComponent(coupleId)}`;
 
@@ -775,8 +777,12 @@
           }
           window.ui();
 
-          // Si el jugador se está reconectando a una partida ya iniciada
+          // Si la partida ya arrancó (reconexión con bola en curso, o entrada del 2° jugador en 1v1)
           if (data.matchStarted) {
+            if (!data.wasReconnect && !data.gameState) {
+              startMatch(data.players);
+              return;
+            }
             matchStarted = true;
             document.getElementById('modeModal').hidden = true;
             const spinnerEl = document.getElementById('matchmakingSpinner');
@@ -1072,7 +1078,10 @@
             checkCpuTurn();
           } else {
             const won = (window.over === (myPlayerSeat % 2));
-            if (window.enviarRecompensaPool) {
+            const isPublicOnlineRoom = /^global_match_/i.test(activeRoomId || '');
+            const blockAbandonReward = Boolean(data.abandon && (data.noReward || !isPublicOnlineRoom));
+
+            if (!blockAbandonReward && window.enviarRecompensaPool) {
               window.enviarRecompensaPool({
                 win: won,
                 score: (window.tray && window.tray.length) || 0,
@@ -1080,12 +1089,26 @@
                 abandon: !!data.abandon
               });
             }
-            const victoryTitle = data.abandon ? (won ? '¡VICTORIA POR ABANDONO!' : 'PARTIDA PERDIDA POR ABANDONO') : (won ? '¡VICTORIA ÉPICA!' : 'FIN DE LA PARTIDA');
-            const victoryMsg = data.abandon ? (won ? 'Tu rival no regresó en 20s. Ganas la partida y los puntos.' : 'No regresaste a tiempo. Se restan puntos por abandono.') : (won ? 'Tu equipo ganó la partida.' : `Gana ${window.TEAM_NAMES ? window.TEAM_NAMES[window.over] : 'el rival'}.`);
+
+            let victoryTitle = won ? '¡VICTORIA ÉPICA!' : 'FIN DE LA PARTIDA';
+            let victoryMsg = won ? 'Tu equipo ganó la partida.' : `Gana ${window.TEAM_NAMES ? window.TEAM_NAMES[window.over] : 'el rival'}.`;
+
+            if (data.abandon) {
+              if (blockAbandonReward) {
+                victoryTitle = 'PARTIDA FINALIZADA';
+                victoryMsg = 'Tu pareja salió de la mesa. En partidas privadas de pareja solo se ganan LP y oro al terminar la mesa completa.';
+              } else {
+                victoryTitle = won ? '¡VICTORIA POR ABANDONO!' : 'PARTIDA PERDIDA POR ABANDONO';
+                victoryMsg = won
+                  ? 'Tu rival no regresó en 5s. Ganas la partida, oro y LP.'
+                  : 'No regresaste a tiempo. Se restan puntos por abandono.';
+              }
+            }
+
             window.notify(
               victoryTitle,
               victoryMsg,
-              won,
+              won && !blockAbandonReward,
               5000
             );
           }
@@ -1144,6 +1167,7 @@
     };
 
     const exitToCatalog = () => {
+      try { cancelMatchmaking(); } catch (_) {}
       try {
         window.parent.postMessage({ type: 'EXIT_TO_CATALOG' }, '*');
       } catch (e) {
@@ -1191,6 +1215,24 @@
     if (btnExitModal) btnExitModal.onclick = (e) => { e.stopPropagation(); exitToCatalog(); };
     if (btnExitBottom) btnExitBottom.onclick = (e) => { e.stopPropagation(); exitToCatalog(); };
 
+    const b1Couple = document.getElementById('btnMode1v1Couple');
+    if (b1Couple) {
+      b1Couple.onclick = (e) => {
+        e.stopPropagation();
+        roomOverflowIndex = 0;
+        setOnlinePanelVisible(true);
+        const p = new URLSearchParams(window.location.search);
+        const partnerName = p.get('partnerName') || 'Tu Pareja';
+        const coupleRoom = 'couple_1v1_' + (p.get('coupleId') || 'couple_default');
+        document.getElementById('onlinePanelTitle').textContent = '1v1 Con mi Pareja';
+        const spinnerTxt = document.getElementById('matchmakingSpinnerText');
+        if (spinnerTxt) spinnerTxt.textContent = `Esperando a ${partnerName}... (ya ve tu aviso En Vivo en el Catálogo)`;
+        const codeBox = document.getElementById('roomCodeBox');
+        if (codeBox) codeBox.hidden = true;
+        connectPoolOnline(coupleRoom, '1v1', '1v1_online');
+      };
+    }
+
     const b1Cpu = document.getElementById('btnMode1v1Cpu');
     if (b1Cpu) {
       b1Cpu.onclick = (e) => {
@@ -1234,7 +1276,11 @@
         roomOverflowIndex = 0;
         setOnlinePanelVisible(true);
         document.getElementById('onlinePanelTitle').textContent = '1v1 Online';
-        document.getElementById('roomCodeBox').dataset.targetMode = '1v1';
+        const codeBox1v1 = document.getElementById('roomCodeBox');
+        if (codeBox1v1) {
+          codeBox1v1.hidden = false;
+          codeBox1v1.dataset.targetMode = '1v1';
+        }
         // Emparejamiento automático instantáneo en la sala pública global de 1v1
         connectPoolOnline('global_match_1v1', '1v1', '1v1_online');
       };
@@ -1282,6 +1328,32 @@
         const mode = document.getElementById('roomCodeBox').dataset.targetMode || '2v2';
         connectPoolOnline(`global_match_${mode}`, mode);
       };
+    }
+
+    // Limpieza total al cerrar la pestaña o salir para liberar la sala al 100%
+    const onPoolUnload = () => {
+      try { cancelMatchmaking(); } catch (_) {}
+    };
+    window.addEventListener('pagehide', onPoolUnload);
+    window.addEventListener('beforeunload', onPoolUnload);
+
+    // Auto-unirse directo cuando la pareja hace clic en "UNIRME EN VIVO" desde el Catálogo de Juegos
+    const initUrlParams = new URLSearchParams(window.location.search);
+    if (initUrlParams.get('autoJoin') === '1' && initUrlParams.get('poolRoom')) {
+      const targetRoom = initUrlParams.get('poolRoom');
+      const targetMode = initUrlParams.get('poolMode') === '2v2' ? '2v2' : '1v1';
+      const targetSubMode = initUrlParams.get('poolSubMode') || (targetMode === '1v1' ? '1v1_online' : '2v2_cpu');
+      setOnlinePanelVisible(true);
+      const titleEl = document.getElementById('onlinePanelTitle');
+      if (titleEl) {
+        titleEl.textContent = targetSubMode === '2v2_cpu' ? '2v2 Pareja vs CPU' : '1v1 Con mi Pareja';
+      }
+      const codeBox = document.getElementById('roomCodeBox');
+      if (codeBox) codeBox.hidden = true;
+      setTimeout(() => {
+        lastConnectAttempt = 0;
+        connectPoolOnline(targetRoom, targetMode, targetSubMode);
+      }, 120);
     }
   };
 
